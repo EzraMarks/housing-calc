@@ -1,0 +1,38 @@
+{
+  "assumptions": {
+    "interestRate": 0.062,
+    "tenantRentGrowth": 0.03,
+    "personalRentGrowth": 0.04,
+    "costInflation": 0.03,
+    "homeAppreciation": 0.03,
+    "loanTermYears": 30,
+    "repairRate": 0.009,
+    "propertyTaxRate": 0.01,
+    "insuranceRate": 0.002,
+    "buyerClosingRate": 0.03,
+    "sellerClosingRate": 0.05,
+    "rentalIncomeFactor": 0.8,
+    "currentMonthlyRent": 4800,
+    "investmentReturn": 0.08
+  },
+  "scenarios": [
+    {
+      "name": "Example Multi-Family",
+      "homePrice": 1500000,
+      "downPayment": 300000,
+      "grossMonthlyRental": 5000
+    },
+    {
+      "name": "Example Duplex",
+      "homePrice": 1000000,
+      "downPayment": 200000,
+      "grossMonthlyRental": 3000
+    },
+    {
+      "name": "Example Single-Family",
+      "homePrice": 700000,
+      "downPayment": 150000,
+      "grossMonthlyRental": 0
+    }
+  ]
+}
