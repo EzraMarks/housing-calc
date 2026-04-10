@@ -1,178 +1,8 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
-
-// ============================================================
-// TYPES
-// ============================================================
-
-interface Scenario {
-  name: string;
-  homePrice: number;
-  downPayment: number;
-  grossMonthlyRental: number;
-  url?: string;
-  formulas?: Record<string, string>;
-}
-
-interface Assumptions {
-  interestRate: number;
-  tenantRentGrowth: number;
-  personalRentGrowth: number;
-  costInflation: number;
-  homeAppreciation: number;
-  loanTermYears: number;
-  repairRate: number;
-  propertyTaxRate: number;
-  insuranceRate: number;
-  buyerClosingRate: number;
-  sellerClosingRate: number;
-  rentalIncomeFactor: number;
-  currentMonthlyRent: number;
-  investmentReturn: number;
-  maxDownPayment: number;
-  formulas?: Record<string, string>;
-}
-
-interface Snapshot {
-  yr: number;
-  months: number;
-  buyerMonthly: number;
-  renterMonthly: number;
-  homeVal: number;
-  saleProceeds: number;
-  remLoan: number;
-  equity: number;
-  buyerWealth: number;
-  renterWealth: number;
-  buyAdvantage: number;
-}
-
-interface CostBreakdownItem {
-  label: string;
-  value: number;
-  pct: number;
-  color: string;
-}
-
-interface CalcResult {
-  name: string;
-  loan: number;
-  closing: number;
-  upfront: number;
-  mortgage: number;
-  tax: number;
-  insurance: number;
-  repairs: number;
-  totalCosts: number;
-  adjRental: number;
-  netMonthly: number;
-  varCosts: number;
-  snapshotAtYear: (yr: number) => Snapshot;
-  costBreakdown: CostBreakdownItem[];
-}
-
-// ============================================================
-// CORE MATH
-// ============================================================
-
-function pmtCalc(annualRate: number, years: number, principal: number): number {
-  const r = annualRate / 12;
-  const n = years * 12;
-  return (principal * r * (1 + r) ** n) / ((1 + r) ** n - 1);
-}
-
-function remainingBalance(annualRate: number, monthlyPmt: number, principal: number, months: number): number {
-  const r = annualRate / 12;
-  return principal * (1 + r) ** months - monthlyPmt * ((1 + r) ** months - 1) / r;
-}
-
-function fvConstantAnnuity(annualPmt: number, rate: number, years: number): number {
-  if (rate === 0) return annualPmt * years;
-  return annualPmt * ((1 + rate) ** years - 1) / rate;
-}
-
-function fvGrowingAnnuity(yr1Pmt: number, g: number, r: number, n: number): number {
-  if (Math.abs(r - g) < 1e-10) return yr1Pmt * n * (1 + r) ** (n - 1);
-  return yr1Pmt * ((1 + r) ** n - (1 + g) ** n) / (r - g);
-}
-
-function calcAll(s: Scenario, a: Assumptions): CalcResult {
-  const loan = s.homePrice - s.downPayment;
-  const closing = s.homePrice * a.buyerClosingRate;
-  const upfront = s.downPayment + closing;
-  const effectiveMax = Math.max(a.maxDownPayment, s.downPayment);
-  const buyerLeftover = effectiveMax - s.downPayment;
-  const mortgage = loan > 0 ? pmtCalc(a.interestRate, a.loanTermYears, loan) : 0;
-  const tax = s.homePrice * a.propertyTaxRate / 12;
-  const insurance = s.homePrice * a.insuranceRate / 12;
-  const repairs = s.homePrice * a.repairRate / 12;
-  const varCosts = tax + insurance + repairs;
-  const totalCosts = mortgage + varCosts;
-  const adjRental = s.grossMonthlyRental * a.rentalIncomeFactor;
-  const netMonthly = totalCosts - adjRental;
-
-  // Renter invests the max down payment + closing costs (normalized across scenarios)
-  const renterLump = effectiveMax + closing;
-
-  const snapshotAtYear = (yr: number): Snapshot => {
-    const months = yr * 12;
-
-    const buyerMonthly = mortgage + varCosts * (1 + a.costInflation) ** yr
-      - adjRental * (1 + a.tenantRentGrowth) ** yr;
-
-    const renterMonthly = a.currentMonthlyRent * (1 + a.personalRentGrowth) ** yr;
-
-    const homeVal = s.homePrice * (1 + a.homeAppreciation) ** yr;
-    const saleProceeds = homeVal * (1 - a.sellerClosingRate);
-    const remLoan = yr >= a.loanTermYears ? 0
-      : remainingBalance(a.interestRate, mortgage, loan, months);
-    const equity = saleProceeds - remLoan;
-
-    const inv = a.investmentReturn;
-
-    // Buyer wealth: home equity + leftover cash invested
-    const leftoverFV = buyerLeftover * (1 + inv) ** yr;
-    const buyerWealth = equity + leftoverFV;
-
-    // Renter wealth: max down payment + closing invested, plus monthly savings
-    const lumpFV = renterLump * (1 + inv) ** yr;
-    const mortSavFV = fvConstantAnnuity(mortgage * 12, inv, yr);
-    const costSavFV = fvGrowingAnnuity(varCosts * 12, a.costInflation, inv, yr);
-    const lostRentalFV = fvGrowingAnnuity(adjRental * 12, a.tenantRentGrowth, inv, yr);
-    const rentPaidFV = fvGrowingAnnuity(a.currentMonthlyRent * 12, a.personalRentGrowth, inv, yr);
-    const renterWealth = lumpFV + mortSavFV + costSavFV - lostRentalFV - rentPaidFV;
-
-    const buyAdvantage = buyerWealth - renterWealth;
-
-    return {
-      yr, months,
-      buyerMonthly, renterMonthly,
-      homeVal, saleProceeds, remLoan, equity,
-      buyerWealth, renterWealth, buyAdvantage,
-    };
-  };
-
-  return {
-    name: s.name, loan, closing, upfront, mortgage, tax, insurance, repairs,
-    totalCosts, adjRental, netMonthly, varCosts,
-    snapshotAtYear,
-    costBreakdown: [
-      { label: "Mortgage", value: mortgage, pct: totalCosts > 0 ? mortgage / totalCosts : 0, color: "#e74c3c" },
-      { label: "Property Tax", value: tax, pct: totalCosts > 0 ? tax / totalCosts : 0, color: "#3498db" },
-      { label: "Repairs", value: repairs, pct: totalCosts > 0 ? repairs / totalCosts : 0, color: "#f39c12" },
-      { label: "Insurance", value: insurance, pct: totalCosts > 0 ? insurance / totalCosts : 0, color: "#2ecc71" },
-    ],
-  };
-}
-
-// ============================================================
-// FORMATTING
-// ============================================================
-
-const $ = (n: number): string => {
-  const neg = n < 0;
-  return (neg ? "-" : "") + "$" + Math.abs(Math.round(n)).toLocaleString("en-US");
-};
-const pf = (n: number): string => (n * 100).toFixed(1) + "%";
+import type { Scenario, Assumptions, FilingStatus, CostBreakdownItem, CalcResult, SaveData } from "./types";
+import { calcAll } from "./calc";
+import { $, pf } from "./format";
+import { loadFromStorage, saveToStorage, exportJson } from "./storage";
 
 // ============================================================
 // COMPONENTS
@@ -210,9 +40,9 @@ function LabelWithTip({ label, tip }: { label: string; tip?: string }) {
   );
 }
 
-function CostBar({ breakdown, rental }: { breakdown: CostBreakdownItem[]; rental: number }) {
+function CostBar({ breakdown, rental, total }: { breakdown: CostBreakdownItem[]; rental: number; total: number }) {
   return (
-    <div style={{ marginBottom: 16 }}>
+    <div style={{ marginBottom: 12 }}>
       <div style={{ display: "flex", borderRadius: 6, overflow: "hidden", height: 28, marginBottom: 8 }}>
         {breakdown.map((item, i) => (
           <div key={i} title={`${item.label}: ${$(item.value)}/mo (${(item.pct * 100).toFixed(0)}%)`}
@@ -239,20 +69,15 @@ function CostBar({ breakdown, rental }: { breakdown: CostBreakdownItem[]; rental
           </div>
         )}
       </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
+        marginTop: 8, paddingTop: 6, borderTop: "1px solid #2a2a3e" }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: "#aaa" }}>Buy Cost/mo</span>
+        <span style={{ fontSize: 16, fontWeight: 700, color: "#fff", fontFamily: "'IBM Plex Mono', monospace" }}>{$(total)}</span>
+      </div>
     </div>
   );
 }
 
-function StatCard({ label, value, sub, accent }: { label: string; value: number; sub?: string; accent?: "good" | "bad" }) {
-  const color = accent === "good" ? "#2ecc71" : accent === "bad" ? "#e74c3c" : "#fff";
-  return (
-    <div style={{ background: "#1e1e36", borderRadius: 8, padding: "12px 16px", flex: 1, minWidth: 120 }}>
-      <div style={{ fontSize: 10, color: "#777", textTransform: "uppercase", fontWeight: 600, marginBottom: 3 }}>{label}</div>
-      <div style={{ fontSize: 20, fontWeight: 700, color, fontFamily: "'IBM Plex Mono', monospace" }}>{$(value)}</div>
-      {sub && <div style={{ fontSize: 10, color: "#555", marginTop: 2 }}>{sub}</div>}
-    </div>
-  );
-}
 
 function ComparisonCard({ result, isSelected, onClick, onRemove, canRemove }: {
   result: CalcResult; isSelected: boolean; onClick: () => void; onRemove: () => void; canRemove: boolean;
@@ -418,39 +243,22 @@ function AssumptionRow({ label, value, onChange, format, tip, formula, onFormula
   );
 }
 
-// ============================================================
-// PERSISTENCE
-// ============================================================
-
-interface SaveData {
-  assumptions: Assumptions;
-  scenarios: Scenario[];
-}
-
-const STORAGE_KEY = "housing-calc";
-
-function loadFromStorage(): SaveData | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as SaveData;
-  } catch {
-    return null;
-  }
-}
-
-function saveToStorage(data: SaveData) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-}
-
-function exportJson(data: SaveData) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "housing-calc.json";
-  link.click();
-  URL.revokeObjectURL(url);
+function FilingStatusToggle({ value, onChange }: { value: FilingStatus; onChange: (v: FilingStatus) => void }) {
+  return (
+    <span style={{ display: "inline-flex", gap: 2 }}>
+      {(["single", "married"] as const).map((opt) => (
+        <button key={opt} onClick={() => onChange(opt)}
+          style={{
+            background: value === opt ? "#82b1ff" : "#2a2a3e",
+            color: value === opt ? "#0f0f1a" : "#666",
+            border: "none", borderRadius: 4, padding: "2px 8px",
+            fontSize: 11, fontWeight: 600, cursor: "pointer",
+          }}>
+          {opt}
+        </button>
+      ))}
+    </span>
+  );
 }
 
 // ============================================================
@@ -464,16 +272,23 @@ const defaultA: Assumptions = {
   buyerClosingRate: 0.03, sellerClosingRate: 0.05, rentalIncomeFactor: 0.80,
   currentMonthlyRent: 4800, investmentReturn: 0.08,
   maxDownPayment: 300000,
+  marginalTaxRate: 0.32, filingStatus: "single",
+  capitalGainsTaxRate: 0.15, pmiRate: 0.007,
 };
 
 declare const __SEED_DATA__: SaveData | null;
 
 const blankScenario: Scenario = { name: "New Scenario", homePrice: 1000000, downPayment: 200000, grossMonthlyRental: 0 };
 
+// Merge defaults into saved data so old localStorage missing new fields doesn't break
+function migrateAssumptions(a: Partial<Assumptions>): Assumptions {
+  return { ...defaultA, ...a };
+}
+
 function getInitialState(): { assumptions: Assumptions; scenarios: Scenario[] } {
-  if (__SEED_DATA__) return { assumptions: __SEED_DATA__.assumptions ?? defaultA, scenarios: __SEED_DATA__.scenarios };
+  if (__SEED_DATA__) return { assumptions: migrateAssumptions(__SEED_DATA__.assumptions ?? {}), scenarios: __SEED_DATA__.scenarios };
   const saved = loadFromStorage();
-  if (saved) return { assumptions: saved.assumptions, scenarios: saved.scenarios };
+  if (saved) return { assumptions: migrateAssumptions(saved.assumptions), scenarios: saved.scenarios };
   return { assumptions: defaultA, scenarios: [blankScenario] };
 }
 
@@ -484,6 +299,7 @@ export default function App() {
   const [scenarios, setScenarios] = useState(initialState.scenarios);
   const [selected, setSelected] = useState(0);
   const [showAssumptions, setShowAssumptions] = useState(false);
+  const [viewYear, setViewYear] = useState(1);
 
   useEffect(() => {
     saveToStorage({ assumptions: a, scenarios });
@@ -578,7 +394,7 @@ export default function App() {
       </div>
 
       {showAssumptions && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0 20px",
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "0 20px",
           background: "#16162a", borderRadius: 8, padding: "12px 16px", marginBottom: 14 }}>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Loan</div>
@@ -633,6 +449,22 @@ export default function App() {
               tip="The most cash you could put down across any scenario. Normalizes the comparison: if a scenario uses less than this, the remainder is invested. The renter path invests this full amount."
               formula={aFormulaFor("maxDownPayment")} onFormulaChange={setAFormula("maxDownPayment")} />
           </div>
+          <div>
+            <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Tax</div>
+            <div style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", fontSize: 12 }}>
+              <LabelWithTip label="Filing Status" tip="Affects capital gains exclusion: $250k for single, $500k for married filing jointly." />
+              <FilingStatusToggle value={a.filingStatus} onChange={(v) => setA((p) => ({ ...p, filingStatus: v }))} />
+            </div>
+            <AssumptionRow label="Marginal Tax Rate" value={a.marginalTaxRate} onChange={upd("marginalTaxRate")} format="percent"
+              tip="Your federal income tax bracket. Used to calculate the value of mortgage interest and property tax deductions. Only the amount above the standard deduction provides a benefit."
+              formula={aFormulaFor("marginalTaxRate")} onFormulaChange={setAFormula("marginalTaxRate")} />
+            <AssumptionRow label="Cap Gains Rate" value={a.capitalGainsTaxRate} onChange={upd("capitalGainsTaxRate")} format="percent"
+              tip="Long-term capital gains tax rate. Applied to home sale profits above the exclusion ($250k/$500k) and to the renter's investment gains."
+              formula={aFormulaFor("capitalGainsTaxRate")} onFormulaChange={setAFormula("capitalGainsTaxRate")} />
+            <AssumptionRow label="PMI Rate" value={a.pmiRate} onChange={upd("pmiRate")} format="percent"
+              tip="Annual PMI (private mortgage insurance) as a % of the original loan. Required when down payment is less than 20%. Drops off when loan balance reaches 80% of home price."
+              formula={aFormulaFor("pmiRate")} onFormulaChange={setAFormula("pmiRate")} />
+          </div>
         </div>
       )}
 
@@ -672,28 +504,60 @@ export default function App() {
             <span style={{ textAlign: "right" }}><EditableValue value={s.grossMonthlyRental} onChange={updS("grossMonthlyRental")} formula={formulaFor("grossMonthlyRental")} onFormulaChange={setFormula("grossMonthlyRental")} /></span>
           </div>
 
-          <div style={{ fontSize: 10, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 8 }}>
-            Monthly Costs
+          {/* Year slider — everything below updates with it */}
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>Year {viewYear}</span>
+            <input type="range" min={1} max={30} value={viewYear} onChange={(e) => setViewYear(Number(e.target.value))}
+              style={{ flex: 1, accentColor: "#82b1ff" }} />
           </div>
-          <CostBar breakdown={r.costBreakdown} rental={r.adjRental} />
 
-          <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, marginBottom: 4 }}>
-              <span style={{ color: "#aaa" }}>Net Monthly</span>
-              <span style={{ color: "#fff", fontFamily: "'IBM Plex Mono', monospace" }}>{$(r.netMonthly)}</span>
-            </div>
-            {(() => {
-              const snap0 = r.snapshotAtYear(0);
-              const diff = snap0.buyerMonthly - snap0.renterMonthly;
-              return (
-                <>
-                  <div style={{ fontSize: 11, color: "#666" }}>
-                    vs. {$(snap0.renterMonthly)}/mo renting · {$(Math.abs(diff))}/mo {diff > 0 ? "more" : "less"} to buy
-                  </div>
-                </>
-              );
-            })()}
-          </div>
+          {(() => {
+            const snap = r.snapshotAtYear(viewYear);
+            const diff = snap.buyerMonthly - snap.renterMonthly;
+            return (<>
+              <CostBar breakdown={snap.costBreakdown} rental={snap.adjRental} total={snap.buyerMonthly} />
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12, marginBottom: 8 }}>
+                <span style={{ color: "#888" }}>Rent Cost/mo</span>
+                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.renterMonthly)}</span>
+                <span style={{ color: "#888" }}>Difference</span>
+                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: diff > 0 ? "#e74c3c" : "#2ecc71" }}>
+                  {$(Math.abs(diff))}/mo {diff > 0 ? "more" : "less"}
+                </span>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12,
+                borderTop: "1px solid #2a2a3e", paddingTop: 8, marginBottom: 8 }}>
+                {snap.pmiMonthly === 0 && r.pmi > 0 && <>
+                  <span style={{ color: "#888" }}>PMI</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#555" }}>dropped off</span>
+                </>}
+                {snap.annualInterestPaid > 0 && <>
+                  <span style={{ color: "#888" }}>Interest Paid</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#999" }}>{$(snap.annualInterestPaid)}/yr</span>
+                </>}
+                {snap.annualTaxSavings > 0 && <>
+                  <span style={{ color: "#888" }}>Tax Savings</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#2ecc71" }}>{$(snap.annualTaxSavings)}/yr</span>
+                </>}
+                {snap.capitalGainsTaxOnSale > 0 && <>
+                  <span style={{ color: "#888" }}>Cap Gains Tax (Sale)</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#e74c3c" }}>{$(snap.capitalGainsTaxOnSale)}</span>
+                </>}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12,
+                borderTop: "1px solid #2a2a3e", paddingTop: 8 }}>
+                <LabelWithTip label="Net Worth if Buying" tip="Home equity + leftover invested + tax savings reinvested, minus capital gains tax on sale." />
+                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.buyerWealth)}</span>
+                <LabelWithTip label="Net Worth if Renting" tip="Down payment + savings invested, minus rent paid, minus capital gains tax on investment profits." />
+                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.renterWealth)}</span>
+                <span style={{ color: "#aaa", fontWeight: 700, paddingTop: 4, borderTop: "1px solid #2a2a3e" }}>Buying Advantage</span>
+                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, paddingTop: 4,
+                  borderTop: "1px solid #2a2a3e", color: snap.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap.buyAdvantage)}</span>
+              </div>
+            </>);
+          })()}
         </div>
 
         {/* RIGHT: Timeline */}
@@ -702,25 +566,14 @@ export default function App() {
             Buy vs Rent Over Time
           </div>
 
-          <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-            {[5, 10, 30].map((yr) => {
-              const snap = r.snapshotAtYear(yr);
-              return (
-                <StatCard key={yr} label={`Year ${yr}`} value={snap.buyAdvantage}
-                  accent={snap.buyAdvantage > 0 ? "good" : "bad"}
-                  sub={`If buying: ${$(snap.buyerWealth)} · If renting: ${$(snap.renterWealth)}`} />
-              );
-            })}
-          </div>
-
           <div style={{ display: "grid", gridTemplateColumns: "50px 1fr 1fr 1fr 1fr 1fr", gap: 6,
             padding: "6px 0", borderBottom: "2px solid #2a2a3e", fontSize: 10, color: "#666", fontWeight: 600 }}>
             <span></span>
-            <LabelWithTip label="Buy Cost/mo" tip="Monthly cost of owning: mortgage (fixed) + tax/insurance/repairs (inflating) minus rental income." />
+            <LabelWithTip label="Buy Cost/mo" tip="Monthly cost of owning: mortgage (fixed) + PMI (if applicable) + tax/insurance/repairs (inflating) minus rental income." />
             <LabelWithTip label="Rent Cost/mo" tip="What you'd pay in rent at this point, growing at Your Rent Growth rate each year." />
-            <LabelWithTip label="Net Worth if Buying" tip="Home equity (appreciated value minus remaining loan and seller closing costs) plus any leftover cash from not using your full Max Down Payment, invested at the Alt. Investment Return rate." />
-            <LabelWithTip label="Net Worth if Renting" tip="What you'd have if you never bought: the Max Down Payment + closing costs invested, plus monthly savings from not paying mortgage/tax/insurance/repairs, minus rent paid — all compounding at the Alt. Investment Return rate." />
-            <LabelWithTip label="Buying Advantage" tip="Net Worth if Buying minus Net Worth if Renting. Green = buying puts you ahead. Red = renting and investing the difference puts you ahead." />
+            <LabelWithTip label="Net Worth if Buying" tip="After tax. Home equity + leftover cash invested + reinvested mortgage interest deduction savings, minus capital gains tax on home sale (above the $250k/$500k exclusion)." />
+            <LabelWithTip label="Net Worth if Renting" tip="After tax. Max Down Payment + closing costs invested, plus monthly savings invested, minus rent paid, minus capital gains tax on investment profits." />
+            <LabelWithTip label="Buying Advantage" tip="Net Worth if Buying minus Net Worth if Renting, both after tax. Green = buying puts you ahead. Red = renting and investing the difference puts you ahead." />
           </div>
           {years.map((yr) => {
             const snap = r.snapshotAtYear(yr);
@@ -745,7 +598,7 @@ export default function App() {
       </div>
 
       <p style={{ fontSize: 10, color: "#444", textAlign: "center", marginTop: 12 }}>
-        Buying Advantage = your net worth if you buy and later sell, minus what you'd have if you rented and invested the savings instead · Green = buying wins · Red = renting wins
+        All values after tax · Buyer side includes mortgage interest deduction and capital gains tax on sale · Renter side includes capital gains tax on investments · Green = buying wins · Red = renting wins
       </p>
     </div>
   );

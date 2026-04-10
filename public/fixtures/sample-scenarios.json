@@ -13,7 +13,12 @@
     "sellerClosingRate": 0.05,
     "rentalIncomeFactor": 0.8,
     "currentMonthlyRent": 4800,
-    "investmentReturn": 0.08
+    "investmentReturn": 0.08,
+    "maxDownPayment": 300000,
+    "marginalTaxRate": 0.32,
+    "filingStatus": "single",
+    "capitalGainsTaxRate": 0.15,
+    "pmiRate": 0.007
   },
   "scenarios": [
     {
