@@ -15,10 +15,30 @@
     "currentMonthlyRent": 4800,
     "investmentReturn": 0.08,
     "maxDownPayment": 300000,
-    "marginalTaxRate": 0.32,
-    "filingStatus": "single",
-    "capitalGainsTaxRate": 0.15,
-    "pmiRate": 0.007
+    "pmiRate": 0.007,
+    "persons": [
+      {
+        "name": "Owner 1",
+        "filingStatus": "single",
+        "marginalTaxRate": 0.24,
+        "capitalGainsTaxRate": 0.15,
+        "ownershipShare": 0.3334
+      },
+      {
+        "name": "Owner 2",
+        "filingStatus": "single",
+        "marginalTaxRate": 0.24,
+        "capitalGainsTaxRate": 0.15,
+        "ownershipShare": 0.3333
+      },
+      {
+        "name": "Owner 3",
+        "filingStatus": "single",
+        "marginalTaxRate": 0.24,
+        "capitalGainsTaxRate": 0.15,
+        "ownershipShare": 0.3333
+      }
+    ]
   },
   "scenarios": [
     {

@@ -1,269 +1,24 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
-import type { Scenario, Assumptions, FilingStatus, CostBreakdownItem, CalcResult, SaveData } from "./types";
-import { calcAll } from "./calc";
+import type { Scenario, Assumptions, Person, ExitConfig, FilingStatus, CalcResult, SaveData } from "./types";
+import { calcAll, calcExit } from "./calc/index";
+import { TracedValue } from "./components/TracedValue";
+import { InfoBubble, LabelWithTip } from "./components/InfoBubble";
+import { CostBar } from "./components/CostBar";
+import { ComparisonCard } from "./components/ComparisonCard";
+import { EditableValue } from "./components/EditableValue";
+import { EditableName, EditableUrl } from "./components/EditableName";
+import { AssumptionRow } from "./components/AssumptionRow";
+import { FilingStatusToggle } from "./components/FilingStatusToggle";
 import { $, pf } from "./format";
 import { loadFromStorage, saveToStorage, exportJson } from "./storage";
 
 // ============================================================
-// COMPONENTS
-// ============================================================
-
-function InfoBubble({ tip }: { tip: string }) {
-  const [show, setShow] = useState(false);
-  return (
-    <span style={{ position: "relative", display: "inline-block", marginLeft: 4 }}
-      onMouseEnter={() => setShow(true)} onMouseLeave={() => setShow(false)}>
-      <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center",
-        width: 14, height: 14, borderRadius: "50%", background: "#2a2a4a", color: "#666",
-        fontSize: 9, fontWeight: 700, cursor: "help", userSelect: "none" }}>?</span>
-      {show && (
-        <div style={{ position: "absolute", bottom: "calc(100% + 6px)", left: "50%", transform: "translateX(-50%)",
-          background: "#2a2a4a", color: "#ccc", fontSize: 11, lineHeight: 1.4, padding: "8px 10px",
-          borderRadius: 6, width: 220, zIndex: 10, border: "1px solid #3a3a5a",
-          pointerEvents: "none", whiteSpace: "normal" }}>
-          {tip}
-          <div style={{ position: "absolute", top: "100%", left: "50%", transform: "translateX(-50%)",
-            width: 0, height: 0, borderLeft: "5px solid transparent", borderRight: "5px solid transparent",
-            borderTop: "5px solid #3a3a5a" }} />
-        </div>
-      )}
-    </span>
-  );
-}
-
-function LabelWithTip({ label, tip }: { label: string; tip?: string }) {
-  return (
-    <span style={{ color: "#888", display: "inline-flex", alignItems: "center" }}>
-      {label}
-      {tip && <InfoBubble tip={tip} />}
-    </span>
-  );
-}
-
-function CostBar({ breakdown, rental, total }: { breakdown: CostBreakdownItem[]; rental: number; total: number }) {
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ display: "flex", borderRadius: 6, overflow: "hidden", height: 28, marginBottom: 8 }}>
-        {breakdown.map((item, i) => (
-          <div key={i} title={`${item.label}: ${$(item.value)}/mo (${(item.pct * 100).toFixed(0)}%)`}
-            style={{ flex: item.pct, background: item.color, display: "flex", alignItems: "center",
-              justifyContent: "center", fontSize: 10, fontWeight: 600, color: "#fff",
-              minWidth: item.pct > 0.08 ? 50 : 0, overflow: "hidden", cursor: "default" }}>
-            {item.pct > 0.08 && item.label}
-          </div>
-        ))}
-      </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "3px 14px", fontSize: 12 }}>
-        {breakdown.map((item, i) => (
-          <div key={i} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <div style={{ width: 8, height: 8, borderRadius: 2, background: item.color }} />
-            <span style={{ color: "#999" }}>{item.label}</span>
-            <span style={{ color: "#ddd", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, fontSize: 12 }}>{$(item.value)}</span>
-          </div>
-        ))}
-        {rental > 0 && (
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <div style={{ width: 8, height: 8, borderRadius: 2, background: "#9b59b6" }} />
-            <span style={{ color: "#999" }}>Rental Income</span>
-            <span style={{ color: "#2ecc71", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, fontSize: 12 }}>-{$(rental)}</span>
-          </div>
-        )}
-      </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
-        marginTop: 8, paddingTop: 6, borderTop: "1px solid #2a2a3e" }}>
-        <span style={{ fontSize: 13, fontWeight: 700, color: "#aaa" }}>Buy Cost/mo</span>
-        <span style={{ fontSize: 16, fontWeight: 700, color: "#fff", fontFamily: "'IBM Plex Mono', monospace" }}>{$(total)}</span>
-      </div>
-    </div>
-  );
-}
-
-
-function ComparisonCard({ result, isSelected, onClick, onRemove, canRemove }: {
-  result: CalcResult; isSelected: boolean; onClick: () => void; onRemove: () => void; canRemove: boolean;
-}) {
-  const snap10 = result.snapshotAtYear(10);
-  return (
-    <div onClick={onClick} style={{
-      background: isSelected ? "#2a2a4a" : "#16162a", borderRadius: 8, padding: "10px 14px",
-      cursor: "pointer", border: isSelected ? "2px solid #82b1ff" : "2px solid transparent",
-      transition: "all 0.15s", position: "relative", flex: "1 1 180px", maxWidth: 280, minWidth: 150,
-    }}>
-      {canRemove && (
-        <button onClick={(e) => { e.stopPropagation(); onRemove(); }}
-          style={{ position: "absolute", top: 4, right: 6, background: "none", border: "none",
-            color: "#555", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: "2px 4px" }}
-          title="Remove scenario">x</button>
-      )}
-      <div style={{ fontSize: 12, fontWeight: 600, color: isSelected ? "#fff" : "#aaa", marginBottom: 4 }}>
-        {result.name}
-      </div>
-      <div style={{ display: "flex", gap: 10, fontSize: 11 }}>
-        <span><span style={{ color: "#666" }}>Net </span><span style={{ color: "#ccc", fontFamily: "'IBM Plex Mono', monospace" }}>{$(result.netMonthly)}/mo</span></span>
-        <span>
-          <span style={{ color: "#666" }}>10yr </span>
-          <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600,
-            color: snap10.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap10.buyAdvantage)}</span>
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function EditableValue({ value, onChange, format = "dollar", formula, onFormulaChange }: {
-  value: number; onChange: (v: number) => void; format?: "dollar" | "percent" | "number";
-  formula?: string; onFormulaChange?: (f: string | undefined) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [raw, setRaw] = useState("");
-  const display = format === "percent" ? pf(value) : format === "number" ? String(value) : $(value);
-
-  const commit = () => {
-    setEditing(false);
-    let expr = raw.replace(/[$,%]/g, "").replace(/,/g, "").replace(/x/gi, "*").trim();
-    if (!expr) return;
-    let v: number;
-    try {
-      if (/[^0-9+\-*/().  ]/.test(expr)) return;
-      v = new Function("return (" + expr + ")")() as number;
-    } catch { return; }
-    if (!isFinite(v)) return;
-    if (format === "percent") v /= 100;
-    onChange(v);
-    // Persist formula if it contains an operator, otherwise clear it
-    if (onFormulaChange) {
-      const isFormula = /[+\-*/]/.test(expr) && !/^-?\d+\.?\d*$/.test(expr);
-      onFormulaChange(isFormula ? raw.trim() : undefined);
-    }
-  };
-
-  const startEdit = () => {
-    setEditing(true);
-    setRaw(formula ?? (format === "percent" ? (value * 100).toFixed(1) : String(Math.round(value))));
-  };
-
-  if (editing) return (
-    <input autoFocus value={raw}
-      onChange={(e) => setRaw(e.target.value)}
-      onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
-      style={{ width: formula ? 140 : 110, textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13,
-        background: "#2a2a3e", color: "#82b1ff", border: "1px solid #555",
-        borderRadius: 4, padding: "2px 6px", outline: "none" }} />
-  );
-
-  if (formula) return (
-    <span onClick={startEdit} style={{ cursor: "text", borderBottom: "1px dashed #555", display: "inline-flex", alignItems: "baseline", gap: 6 }}>
-      <span style={{ color: "#82b1ff", fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, fontWeight: 400 }}>{formula}</span>
-      <span style={{ color: "#666", fontFamily: "'IBM Plex Mono', monospace", fontSize: 11 }}>{display}</span>
-    </span>
-  );
-
-  return (
-    <span onClick={startEdit}
-      style={{ cursor: "text", color: "#82b1ff", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13,
-        fontWeight: 600, borderBottom: "1px dashed #555" }}>
-      {display}
-    </span>
-  );
-}
-
-function EditableName({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [editing, setEditing] = useState(false);
-  const [raw, setRaw] = useState(value);
-
-  const commit = () => {
-    setEditing(false);
-    if (raw.trim()) onChange(raw.trim());
-  };
-
-  if (editing) return (
-    <input autoFocus value={raw}
-      onChange={(e) => setRaw(e.target.value)}
-      onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
-      style={{ width: "100%", fontWeight: 700, fontSize: 13, background: "#2a2a3e", color: "#fff",
-        border: "1px solid #555", borderRadius: 4, padding: "2px 6px", outline: "none", marginBottom: 10 }} />
-  );
-
-  return (
-    <div onClick={() => { setEditing(true); setRaw(value); }}
-      style={{ fontSize: 13, fontWeight: 700, color: "#fff", cursor: "text",
-        borderBottom: "1px dashed #555", marginBottom: 10, paddingBottom: 2, display: "inline-block" }}>
-      {value}
-    </div>
-  );
-}
-
-function EditableUrl({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
-  const [editing, setEditing] = useState(false);
-  const [raw, setRaw] = useState(value ?? "");
-
-  const commit = () => {
-    setEditing(false);
-    onChange(raw.trim());
-  };
-
-  if (editing) return (
-    <input autoFocus value={raw} placeholder="https://zillow.com/..."
-      onChange={(e) => setRaw(e.target.value)}
-      onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
-      style={{ width: "100%", fontSize: 11, background: "#2a2a3e", color: "#82b1ff",
-        border: "1px solid #555", borderRadius: 4, padding: "2px 6px", outline: "none", marginBottom: 10 }} />
-  );
-
-  if (!value) return (
-    <div onClick={() => { setEditing(true); setRaw(""); }}
-      style={{ fontSize: 11, color: "#555", cursor: "pointer", marginBottom: 10 }}>
-      + Add listing link
-    </div>
-  );
-
-  const hostname = (() => { try { return new URL(value).hostname.replace("www.", ""); } catch { return "link"; } })();
-
-  return (
-    <div style={{ fontSize: 11, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
-      <a href={value} target="_blank" rel="noopener noreferrer"
-        style={{ color: "#82b1ff", textDecoration: "none" }}>
-        {hostname}
-      </a>
-      <span onClick={() => { setEditing(true); setRaw(value); }}
-        style={{ color: "#555", cursor: "pointer", fontSize: 10 }}>edit</span>
-    </div>
-  );
-}
-
-function AssumptionRow({ label, value, onChange, format, tip, formula, onFormulaChange }: {
-  label: string; value: number; onChange: (v: number) => void; format?: "dollar" | "percent" | "number";
-  tip?: string; formula?: string; onFormulaChange?: (f: string | undefined) => void;
-}) {
-  return (
-    <div style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", fontSize: 12 }}>
-      <LabelWithTip label={label} tip={tip} />
-      <EditableValue value={value} onChange={onChange} format={format} formula={formula} onFormulaChange={onFormulaChange} />
-    </div>
-  );
-}
-
-function FilingStatusToggle({ value, onChange }: { value: FilingStatus; onChange: (v: FilingStatus) => void }) {
-  return (
-    <span style={{ display: "inline-flex", gap: 2 }}>
-      {(["single", "married"] as const).map((opt) => (
-        <button key={opt} onClick={() => onChange(opt)}
-          style={{
-            background: value === opt ? "#82b1ff" : "#2a2a3e",
-            color: value === opt ? "#0f0f1a" : "#666",
-            border: "none", borderRadius: 4, padding: "2px 8px",
-            fontSize: 11, fontWeight: 600, cursor: "pointer",
-          }}>
-          {opt}
-        </button>
-      ))}
-    </span>
-  );
-}
-
-// ============================================================
 // MAIN APP
 // ============================================================
+
+const defaultPerson: Person = {
+  name: "Owner 1", filingStatus: "single", marginalTaxRate: 0.24, capitalGainsTaxRate: 0.15, ownershipShare: 1,
+};
 
 const defaultA: Assumptions = {
   interestRate: 0.062, tenantRentGrowth: 0.03, personalRentGrowth: 0.04,
@@ -271,9 +26,8 @@ const defaultA: Assumptions = {
   repairRate: 0.009, propertyTaxRate: 0.01, insuranceRate: 0.002,
   buyerClosingRate: 0.03, sellerClosingRate: 0.05, rentalIncomeFactor: 0.80,
   currentMonthlyRent: 4800, investmentReturn: 0.08,
-  maxDownPayment: 300000,
-  marginalTaxRate: 0.32, filingStatus: "single",
-  capitalGainsTaxRate: 0.15, pmiRate: 0.007,
+  maxDownPayment: 300000, pmiRate: 0.007,
+  persons: [defaultPerson],
 };
 
 declare const __SEED_DATA__: SaveData | null;
@@ -282,7 +36,20 @@ const blankScenario: Scenario = { name: "New Scenario", homePrice: 1000000, down
 
 // Merge defaults into saved data so old localStorage missing new fields doesn't break
 function migrateAssumptions(a: Partial<Assumptions>): Assumptions {
-  return { ...defaultA, ...a };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const raw = a as any;
+  const base = { ...defaultA, ...a };
+  // Migrate old single-person tax fields to persons array
+  if (!a.persons && raw.filingStatus) {
+    base.persons = [{
+      name: "Owner 1",
+      filingStatus: raw.filingStatus as FilingStatus,
+      marginalTaxRate: raw.marginalTaxRate ?? defaultPerson.marginalTaxRate,
+      capitalGainsTaxRate: raw.capitalGainsTaxRate ?? defaultPerson.capitalGainsTaxRate,
+      ownershipShare: 1,
+    }];
+  }
+  return base;
 }
 
 function getInitialState(): { assumptions: Assumptions; scenarios: Scenario[] } {
@@ -300,14 +67,30 @@ export default function App() {
   const [selected, setSelected] = useState(0);
   const [showAssumptions, setShowAssumptions] = useState(false);
   const [viewYear, setViewYear] = useState(1);
+  const [viewMode, setViewMode] = useState<"compare" | "exit">("compare");
+  const [exitConfig, setExitConfig] = useState<ExitConfig>({
+    scenarioIndex: 0, exitYear: 5, departingPersonIndex: 0,
+    mechanism: "buyout", funding: "cash",
+    replacementRent: 0, refiRate: 0.065, refiTermYears: 30,
+  });
 
   useEffect(() => {
-    saveToStorage({ assumptions: a, scenarios });
-  }, [a, scenarios]);
+    saveToStorage({ assumptions: a, scenarios, exitConfig });
+  }, [a, scenarios, exitConfig]);
 
   const results = useMemo(() => scenarios.map((s) => calcAll(s, a)), [scenarios, a]);
   const r = results[selected];
   const s = scenarios[selected];
+
+  const exitResult = useMemo(() => {
+    if (viewMode !== "exit" || a.persons.length < 2) return null;
+    const ec = {
+      ...exitConfig,
+      scenarioIndex: Math.min(exitConfig.scenarioIndex, scenarios.length - 1),
+      departingPersonIndex: Math.min(exitConfig.departingPersonIndex, a.persons.length - 1),
+    };
+    return calcExit(scenarios[ec.scenarioIndex], a, ec);
+  }, [viewMode, scenarios, a, exitConfig]);
 
   const upd = (k: keyof Assumptions) => (v: number) => setA((p) => ({ ...p, [k]: v }));
   const updS = (k: keyof Scenario) => (v: number) => {
@@ -352,11 +135,12 @@ export default function App() {
       if (!file) return;
       file.text().then((text) => {
         const data = JSON.parse(text) as SaveData;
-        if (data.assumptions) setA(data.assumptions);
+        if (data.assumptions) setA(migrateAssumptions(data.assumptions));
         if (data.scenarios) {
           setScenarios(data.scenarios);
           setSelected(0);
         }
+        if (data.exitConfig) setExitConfig(data.exitConfig);
       });
     };
     input.click();
@@ -380,7 +164,7 @@ export default function App() {
               borderRadius: 6, padding: "6px 14px", fontSize: 12, cursor: "pointer" }}>
             Import
           </button>
-          <button onClick={() => exportJson({ assumptions: a, scenarios })}
+          <button onClick={() => exportJson({ assumptions: a, scenarios, exitConfig })}
             style={{ background: "#1e1e36", color: "#82b1ff", border: "1px solid #333",
               borderRadius: 6, padding: "6px 14px", fontSize: 12, cursor: "pointer" }}>
             Export
@@ -392,6 +176,22 @@ export default function App() {
           </button>
         </div>
       </div>
+
+      {a.persons.length >= 2 && (
+        <div style={{ display: "flex", gap: 2, marginBottom: 14 }}>
+          {(["compare", "exit"] as const).map((mode) => (
+            <button key={mode} onClick={() => setViewMode(mode)}
+              style={{
+                background: viewMode === mode ? "#82b1ff" : "#1e1e36",
+                color: viewMode === mode ? "#0f0f1a" : "#666",
+                border: "none", borderRadius: 6, padding: "6px 16px",
+                fontSize: 12, fontWeight: 600, cursor: "pointer",
+              }}>
+              {mode === "compare" ? "Compare Scenarios" : "What If: Exit"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {showAssumptions && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "0 20px",
@@ -409,6 +209,9 @@ export default function App() {
             <AssumptionRow label="Closing (Sell)" value={a.sellerClosingRate} onChange={upd("sellerClosingRate")} format="percent"
               tip="Costs when you eventually sell (agent commissions, transfer taxes, etc.) as a % of sale price. Deducted from your home equity."
               formula={aFormulaFor("sellerClosingRate")} onFormulaChange={setAFormula("sellerClosingRate")} />
+            <AssumptionRow label="PMI Rate" value={a.pmiRate} onChange={upd("pmiRate")} format="percent"
+              tip="Annual PMI (private mortgage insurance) as a % of the original loan. Required when down payment is less than 20%. Drops off when loan balance reaches 80% of home price."
+              formula={aFormulaFor("pmiRate")} onFormulaChange={setAFormula("pmiRate")} />
           </div>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Growth Rates</div>
@@ -450,24 +253,73 @@ export default function App() {
               formula={aFormulaFor("maxDownPayment")} onFormulaChange={setAFormula("maxDownPayment")} />
           </div>
           <div>
-            <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Tax</div>
-            <div style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", fontSize: 12 }}>
-              <LabelWithTip label="Filing Status" tip="Affects capital gains exclusion: $250k for single, $500k for married filing jointly." />
-              <FilingStatusToggle value={a.filingStatus} onChange={(v) => setA((p) => ({ ...p, filingStatus: v }))} />
+            <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>
+              Co-Owners
+              <InfoBubble tip="Each co-owner has their own tax bracket, filing status, and ownership share. Tax deductions and capital gains exclusions are computed per person." />
             </div>
-            <AssumptionRow label="Marginal Tax Rate" value={a.marginalTaxRate} onChange={upd("marginalTaxRate")} format="percent"
-              tip="Your federal income tax bracket. Used to calculate the value of mortgage interest and property tax deductions. Only the amount above the standard deduction provides a benefit."
-              formula={aFormulaFor("marginalTaxRate")} onFormulaChange={setAFormula("marginalTaxRate")} />
-            <AssumptionRow label="Cap Gains Rate" value={a.capitalGainsTaxRate} onChange={upd("capitalGainsTaxRate")} format="percent"
-              tip="Long-term capital gains tax rate. Applied to home sale profits above the exclusion ($250k/$500k) and to the renter's investment gains."
-              formula={aFormulaFor("capitalGainsTaxRate")} onFormulaChange={setAFormula("capitalGainsTaxRate")} />
-            <AssumptionRow label="PMI Rate" value={a.pmiRate} onChange={upd("pmiRate")} format="percent"
-              tip="Annual PMI (private mortgage insurance) as a % of the original loan. Required when down payment is less than 20%. Drops off when loan balance reaches 80% of home price."
-              formula={aFormulaFor("pmiRate")} onFormulaChange={setAFormula("pmiRate")} />
+            {a.persons.map((person, pi) => (
+              <div key={pi} style={{ background: "#1a1a30", borderRadius: 6, padding: "6px 8px", marginBottom: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+                  <input value={person.name}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, name: v } : pr) }));
+                    }}
+                    style={{ background: "transparent", border: "none", color: "#ccc", fontSize: 12, fontWeight: 600,
+                      padding: 0, outline: "none", width: 100 }} />
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <FilingStatusToggle value={person.filingStatus} onChange={(v) =>
+                      setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, filingStatus: v } : pr) }))} />
+                    {a.persons.length > 1 && (
+                      <button onClick={() => setA((p) => ({ ...p, persons: p.persons.filter((_, i) => i !== pi) }))}
+                        style={{ background: "none", border: "none", color: "#555", cursor: "pointer", fontSize: 12, padding: "0 2px" }}>x</button>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "1px 8px", fontSize: 11 }}>
+                  <span style={{ color: "#666" }}>Tax Rate</span>
+                  <EditableValue value={person.marginalTaxRate}
+                    onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, marginalTaxRate: v } : pr) }))}
+                    format="percent" />
+                  <span style={{ color: "#666" }}>Cap Gains</span>
+                  <EditableValue value={person.capitalGainsTaxRate}
+                    onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, capitalGainsTaxRate: v } : pr) }))}
+                    format="percent" />
+                  <span style={{ color: "#666" }}>Share</span>
+                  <EditableValue value={person.ownershipShare}
+                    onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, ownershipShare: v } : pr) }))}
+                    format="percent" />
+                </div>
+              </div>
+            ))}
+            {(() => {
+              const totalShare = a.persons.reduce((s, p) => s + p.ownershipShare, 0);
+              return totalShare > 0 && Math.abs(totalShare - 1) > 0.001 ? (
+                <div style={{ fontSize: 10, color: "#e74c3c", marginBottom: 4 }}>
+                  Shares total {pf(totalShare)} (should be 100%)
+                </div>
+              ) : null;
+            })()}
+            <button onClick={() => {
+              const n = a.persons.length + 1;
+              const share = +(1 / n).toFixed(4);
+              setA((p) => ({
+                ...p,
+                persons: [
+                  ...p.persons.map((pr) => ({ ...pr, ownershipShare: share })),
+                  { ...defaultPerson, name: `Owner ${n}`, ownershipShare: +(1 - share * (n - 1)).toFixed(4) },
+                ],
+              }));
+            }}
+              style={{ background: "none", border: "1px dashed #333", color: "#555", borderRadius: 4,
+                padding: "3px 8px", fontSize: 11, cursor: "pointer", width: "100%" }}>
+              + Add Co-Owner
+            </button>
           </div>
         </div>
       )}
 
+      {viewMode === "compare" && (<>
       {/* SCENARIO CARDS */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
         {results.map((res, i) => (
@@ -548,14 +400,34 @@ export default function App() {
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12,
                 borderTop: "1px solid #2a2a3e", paddingTop: 8 }}>
-                <LabelWithTip label="Net Worth if Buying" tip="Home equity + leftover invested + tax savings reinvested, minus capital gains tax on sale." />
-                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.buyerWealth)}</span>
-                <LabelWithTip label="Net Worth if Renting" tip="Down payment + savings invested, minus rent paid, minus capital gains tax on investment profits." />
-                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.renterWealth)}</span>
+                <LabelWithTip label="Net Worth if Buying" tip="Click [+] to see the formula breakdown." />
+                <span style={{ textAlign: "right" }}><TracedValue traced={snap.buyerWealthTraced} /></span>
+                <LabelWithTip label="Net Worth if Renting" tip="Click [+] to see the formula breakdown." />
+                <span style={{ textAlign: "right" }}><TracedValue traced={snap.renterWealthTraced} /></span>
                 <span style={{ color: "#aaa", fontWeight: 700, paddingTop: 4, borderTop: "1px solid #2a2a3e" }}>Buying Advantage</span>
                 <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, paddingTop: 4,
                   borderTop: "1px solid #2a2a3e", color: snap.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap.buyAdvantage)}</span>
               </div>
+
+              {snap.persons.length > 1 && (
+                <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 8, marginTop: 8 }}>
+                  <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 6 }}>Per Owner</div>
+                  <div style={{ display: "grid", gridTemplateColumns: `70px repeat(4, 1fr)`, gap: 4, fontSize: 10, color: "#555", fontWeight: 600, marginBottom: 4 }}>
+                    <span></span><span>Monthly</span><span>Tax Sav/yr</span><span>Net Worth</span><span>Advantage</span>
+                  </div>
+                  {snap.persons.map((ps, pi) => (
+                    <div key={pi} style={{ display: "grid", gridTemplateColumns: `70px repeat(4, 1fr)`, gap: 4,
+                      fontSize: 11, padding: "3px 0", borderBottom: "1px solid #1a1a2e" }}>
+                      <span style={{ color: "#888", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ps.name}</span>
+                      <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(ps.monthlyContribution)}</span>
+                      <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: ps.annualTaxSavings > 0 ? "#2ecc71" : "#ccc" }}>{$(ps.annualTaxSavings)}</span>
+                      <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(ps.buyerWealth)}</span>
+                      <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600,
+                        color: ps.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(ps.buyAdvantage)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </>);
           })()}
         </div>
@@ -571,7 +443,7 @@ export default function App() {
             <span></span>
             <LabelWithTip label="Buy Cost/mo" tip="Monthly cost of owning: mortgage (fixed) + PMI (if applicable) + tax/insurance/repairs (inflating) minus rental income." />
             <LabelWithTip label="Rent Cost/mo" tip="What you'd pay in rent at this point, growing at Your Rent Growth rate each year." />
-            <LabelWithTip label="Net Worth if Buying" tip="After tax. Home equity + leftover cash invested + reinvested mortgage interest deduction savings, minus capital gains tax on home sale (above the $250k/$500k exclusion)." />
+            <LabelWithTip label="Net Worth if Buying" tip="After tax. Home equity + leftover cash invested + reinvested mortgage interest deduction savings, minus capital gains tax on home sale (each owner gets a $250k/$500k exclusion)." />
             <LabelWithTip label="Net Worth if Renting" tip="After tax. Max Down Payment + closing costs invested, plus monthly savings invested, minus rent paid, minus capital gains tax on investment profits." />
             <LabelWithTip label="Buying Advantage" tip="Net Worth if Buying minus Net Worth if Renting, both after tax. Green = buying puts you ahead. Red = renting and investing the difference puts you ahead." />
           </div>
@@ -600,6 +472,224 @@ export default function App() {
       <p style={{ fontSize: 10, color: "#444", textAlign: "center", marginTop: 12 }}>
         All values after tax · Buyer side includes mortgage interest deduction and capital gains tax on sale · Renter side includes capital gains tax on investments · Green = buying wins · Red = renting wins
       </p>
+      </>)}
+
+      {viewMode === "exit" && (<>
+      {a.persons.length < 2 ? (
+        <div style={{ background: "#16162a", borderRadius: 8, padding: 24, textAlign: "center", color: "#666" }}>
+          Exit scenarios require at least 2 co-owners. Add co-owners in Assumptions.
+        </div>
+      ) : (() => {
+        const ec = {
+          ...exitConfig,
+          scenarioIndex: Math.min(exitConfig.scenarioIndex, scenarios.length - 1),
+          departingPersonIndex: Math.min(exitConfig.departingPersonIndex, a.persons.length - 1),
+        };
+        const er = exitResult;
+        const updEC = (patch: Partial<ExitConfig>) => setExitConfig((p) => ({ ...p, ...patch }));
+        const exitYears: number[] = [];
+        for (const yr of [1, 3, 5, ...(ec.exitYear > 5 ? [ec.exitYear] : []), ec.exitYear + 1, ec.exitYear + 5, ec.exitYear + 10, 15, 20, 25, 30]) {
+          if (yr >= 1 && yr <= 30 && !exitYears.includes(yr)) exitYears.push(yr);
+        }
+        exitYears.sort((a, b) => a - b);
+        const baseResult = results[ec.scenarioIndex];
+        return (
+        <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 14 }}>
+          {/* LEFT: Exit Config */}
+          <div style={{ background: "#16162a", borderRadius: 8, padding: "16px 18px" }}>
+            <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 8 }}>Exit Configuration</div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "5px 10px", fontSize: 12, marginBottom: 14 }}>
+              <span style={{ color: "#888" }}>Scenario</span>
+              <select value={ec.scenarioIndex} onChange={(e) => updEC({ scenarioIndex: Number(e.target.value) })}
+                style={{ background: "#2a2a3e", color: "#82b1ff", border: "1px solid #333", borderRadius: 4, padding: "2px 6px", fontSize: 12 }}>
+                {scenarios.map((sc, i) => <option key={i} value={i}>{sc.name}</option>)}
+              </select>
+
+              <span style={{ color: "#888" }}>Who leaves?</span>
+              <select value={ec.departingPersonIndex} onChange={(e) => updEC({ departingPersonIndex: Number(e.target.value) })}
+                style={{ background: "#2a2a3e", color: "#82b1ff", border: "1px solid #333", borderRadius: 4, padding: "2px 6px", fontSize: 12 }}>
+                {a.persons.map((p, i) => <option key={i} value={i}>{p.name}</option>)}
+              </select>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>Year {ec.exitYear}</span>
+              <input type="range" min={1} max={29} value={ec.exitYear} onChange={(e) => updEC({ exitYear: Number(e.target.value) })}
+                style={{ flex: 1, accentColor: "#82b1ff" }} />
+            </div>
+
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ fontSize: 10, color: "#666", marginBottom: 4 }}>Exit mechanism</div>
+              <span style={{ display: "inline-flex", gap: 2 }}>
+                {(["buyout", "replacement-tenant"] as const).map((opt) => (
+                  <button key={opt} onClick={() => updEC({ mechanism: opt })}
+                    style={{ background: ec.mechanism === opt ? "#82b1ff" : "#2a2a3e", color: ec.mechanism === opt ? "#0f0f1a" : "#666",
+                      border: "none", borderRadius: 4, padding: "2px 8px", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
+                    {opt === "buyout" ? "Buyout" : "Replacement Tenant"}
+                  </button>
+                ))}
+              </span>
+            </div>
+
+            {ec.mechanism === "replacement-tenant" && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12, marginBottom: 10 }}>
+                <LabelWithTip label="Replacement Rent" tip="Monthly rent from a new tenant occupying the departing person's space." />
+                <EditableValue value={ec.replacementRent} onChange={(v) => updEC({ replacementRent: v })} />
+              </div>
+            )}
+
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ fontSize: 10, color: "#666", marginBottom: 4 }}>Buyout funding</div>
+              <span style={{ display: "inline-flex", gap: 2 }}>
+                {(["cash", "refinance"] as const).map((opt) => (
+                  <button key={opt} onClick={() => updEC({ funding: opt })}
+                    style={{ background: ec.funding === opt ? "#82b1ff" : "#2a2a3e", color: ec.funding === opt ? "#0f0f1a" : "#666",
+                      border: "none", borderRadius: 4, padding: "2px 8px", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
+                    {opt === "cash" ? "Cash" : "Refinance"}
+                  </button>
+                ))}
+              </span>
+            </div>
+
+            {ec.funding === "refinance" && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12, marginBottom: 10 }}>
+                <LabelWithTip label="Refi Rate" tip="Interest rate on the new refinanced mortgage." />
+                <EditableValue value={ec.refiRate} onChange={(v) => updEC({ refiRate: v })} format="percent" />
+                <LabelWithTip label="Refi Term" tip="New loan term in years." />
+                <EditableValue value={ec.refiTermYears} onChange={(v) => updEC({ refiTermYears: v })} format="number" />
+              </div>
+            )}
+
+            {/* Exit summary */}
+            {er && (<>
+              <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 10, marginTop: 10 }}>
+                <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 6 }}>Exit Summary</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12 }}>
+                  <span style={{ color: "#888" }}>Home Value (Yr {ec.exitYear})</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>
+                    {$(er.snapshotAtYear(ec.exitYear)!.homeVal)}
+                  </span>
+                  <span style={{ color: "#888" }}>Buyout Price</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(er.buyoutPrice)}</span>
+                  <span style={{ color: "#888" }}>Cap Gains Tax</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: er.capitalGainsTaxOnExit > 0 ? "#e74c3c" : "#ccc" }}>
+                    {$(er.capitalGainsTaxOnExit)}
+                  </span>
+                  <span style={{ color: "#aaa", fontWeight: 600 }}>Net Cash Out</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, color: "#2ecc71" }}>{$(er.netBuyoutCash)}</span>
+                </div>
+              </div>
+
+              {ec.funding === "refinance" && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12, marginTop: 8 }}>
+                  <span style={{ color: "#888" }}>New Loan</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(er.newLoan)}</span>
+                  <span style={{ color: "#888" }}>New Mortgage/mo</span>
+                  <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(er.newMortgage)}</span>
+                </div>
+              )}
+
+              <div style={{ marginTop: 8, fontSize: 11 }}>
+                <div style={{ color: "#666", marginBottom: 4 }}>New ownership:</div>
+                {er.remainingOwners.map((p, i) => (
+                  <div key={i} style={{ display: "flex", justifyContent: "space-between", color: "#999", fontSize: 11 }}>
+                    <span>{p.name}</span>
+                    <span style={{ fontFamily: "'IBM Plex Mono', monospace" }}>{pf(p.ownershipShare)}</span>
+                  </div>
+                ))}
+              </div>
+
+              {ec.funding === "cash" && (() => {
+                const exitSnap = er.snapshotAtYear(ec.exitYear)!;
+                const anyNeg = exitSnap.remainingPersons.some((p) => p.wealth < 0);
+                return anyNeg ? (
+                  <div style={{ marginTop: 8, padding: "6px 8px", background: "#3a1a1a", borderRadius: 4, fontSize: 11, color: "#e74c3c" }}>
+                    Warning: cash buyout exceeds some owners' savings at year {ec.exitYear}
+                  </div>
+                ) : null;
+              })()}
+            </>)}
+          </div>
+
+          {/* RIGHT: Exit Timeline */}
+          <div style={{ background: "#16162a", borderRadius: 8, padding: "16px 18px" }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 10 }}>
+              Exit Timeline: {a.persons[ec.departingPersonIndex]?.name} leaves at Year {ec.exitYear}
+            </div>
+
+            {er && (() => {
+              const dIdx = ec.departingPersonIndex;
+              // Map remaining person indices back to original person indices
+              const remainingOrigIdx: number[] = [];
+              for (let i = 0; i < a.persons.length; i++) {
+                if (i !== dIdx) remainingOrigIdx.push(i);
+              }
+              const gridCols = `50px ${a.persons.map(() => "1fr").join(" ")}`;
+              return (<>
+              <div style={{ fontSize: 10, color: "#666", marginBottom: 6 }}>
+                Each column shows buying advantage vs. renting for that person. Before exit: everyone is in the deal. After exit: {a.persons[dIdx]?.name} leaves with buyout cash.
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: gridCols, gap: 6,
+                padding: "6px 0", borderBottom: "2px solid #2a2a3e", fontSize: 10, color: "#666", fontWeight: 600 }}>
+                <span></span>
+                {a.persons.map((p, i) => (
+                  <span key={i} style={{ color: i === dIdx ? "#82b1ff" : "#666" }}>
+                    {p.name}{i === dIdx ? " *" : ""}
+                  </span>
+                ))}
+              </div>
+              {exitYears.map((yr) => {
+                const isPreExit = yr < ec.exitYear;
+                const isExit = yr === ec.exitYear;
+                const exitSnap = er.snapshotAtYear(yr);
+                const baseSnap = baseResult.snapshotAtYear(yr);
+
+                // Per-person buying advantage
+                const advantages: number[] = a.persons.map((_, i) => {
+                  if (i === dIdx) {
+                    // Departing person
+                    return isPreExit
+                      ? baseSnap.persons[i].buyAdvantage
+                      : exitSnap!.vsNeverBought;
+                  } else {
+                    // Remaining owner
+                    const renterWealth = baseSnap.persons[i].renterWealth;
+                    if (isPreExit) {
+                      return baseSnap.persons[i].buyAdvantage;
+                    } else {
+                      const ri = remainingOrigIdx.indexOf(i);
+                      return exitSnap!.remainingPersons[ri].wealth - renterWealth;
+                    }
+                  }
+                });
+
+                return (
+                  <div key={yr} style={{ display: "grid", gridTemplateColumns: gridCols, gap: 6,
+                    padding: "8px 0", borderBottom: "1px solid #1a1a2e", alignItems: "center", fontSize: 12,
+                    ...(isExit ? { borderTop: "2px solid #82b1ff", borderBottom: "2px solid #82b1ff", background: "#1a1a30" } : {}) }}>
+                    <span style={{ fontWeight: 700, color: isExit ? "#82b1ff" : "#777", fontSize: 11 }}>
+                      {isExit ? `Yr ${yr} ←` : `Yr ${yr}`}
+                    </span>
+                    {advantages.map((adv, i) => (
+                      <span key={i} style={{
+                        fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, fontSize: 11,
+                        padding: "2px 6px", borderRadius: 4,
+                        color: "#fff", background: adv > 0 ? "#27ae60" : "#c0392b",
+                        display: "inline-block", width: "fit-content",
+                      }}>{$(adv)}</span>
+                    ))}
+                  </div>
+                );
+              })}
+              </>);
+            })()}
+          </div>
+        </div>
+        );
+      })()}
+      </>)}
+
     </div>
   );
 }
