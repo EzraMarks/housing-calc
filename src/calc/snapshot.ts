@@ -1,7 +1,7 @@
 import type { Scenario, Assumptions, Snapshot, CalcResult, PersonSnapshot } from "../types";
-import { pmtCalc, remainingBalance, fvConstantAnnuity, fvGrowingAnnuity, interestInYear, pmiDropoffMonth, geometricSum } from "./formulas";
+import { pmtCalc, remainingBalance, fvConstantAnnuity, fvGrowingAnnuity, interestInYear, pmiDropoffMonth, geometricSum, normalizePersons, saleCapitalGainsTax } from "./formulas";
 import { traced } from "./traced";
-import { computeSchedules } from "./schedules";
+import { computeSchedules, scheduleAt } from "./schedules";
 
 // ============================================================
 // MAIN CALCULATION
@@ -13,12 +13,25 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
   const upfront = s.downPayment + closing;
   const effectiveMax = Math.max(a.maxDownPayment, s.downPayment);
   const buyerLeftover = effectiveMax - s.downPayment;
-  const mortgage = loan > 0 ? pmtCalc(a.interestRate, a.loanTermYears, loan) : 0;
-  const tax = s.homePrice * a.propertyTaxRate / 12;
+  const mortgage = loan > 0 && a.loanTermYears > 0 ? pmtCalc(a.interestRate, a.loanTermYears, loan) : 0;
+  // Property tax: per-scenario rate override; owner-occupants get the residential exemption
+  // (assessed-value reduction) applied to the taxable value.
+  const ownerOccupied = (s.ownerOccupiedFraction ?? 1) > 0;
+  const propTaxRate = s.propertyTaxRate ?? a.propertyTaxRate;
+  const exemption = ownerOccupied ? (s.residentialExemption ?? a.residentialExemption) : 0;
+  const annualPropTax = Math.max(0, s.homePrice - exemption) * propTaxRate;
+  const tax = annualPropTax / 12;
   const insurance = s.homePrice * a.insuranceRate / 12;
   const repairs = s.homePrice * a.repairRate / 12;
   const varCosts = tax + insurance + repairs;
   const adjRental = s.grossMonthlyRental * a.rentalIncomeFactor;
+
+  // --- Occupancy & depreciation (drive rental-income tax and the sale exclusion) ---
+  const ownerOccupiedFraction = Math.max(0, Math.min(1, s.ownerOccupiedFraction ?? 1));
+  const rentedFraction = 1 - ownerOccupiedFraction;
+  const landFraction = Math.max(0, Math.min(1, s.landFraction ?? a.landFraction));
+  // Only the building portion of the rented share is depreciable (land never depreciates).
+  const depreciableBase = s.homePrice * (1 - landFraction) * rentedFraction;
 
   // --- PMI ---
   const hasPMI = loan > 0 && s.downPayment < 0.20 * s.homePrice;
@@ -34,16 +47,17 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
   const renterLump = effectiveMax + closing;
 
   // --- Precompute year-by-year tax savings & PMI savings ---
-  const maxYears = Math.max(a.loanTermYears, 30);
-  const persons = a.persons;
+  const maxYears = Math.max(a.loanTermYears, a.horizonYears, 30);
+  const persons = normalizePersons(a.persons);
 
   const schedules = computeSchedules({
     loan, mortgage, interestRate: a.interestRate, loanTermYears: a.loanTermYears,
-    annualPropTaxBase: s.homePrice * a.propertyTaxRate,
+    annualPropTaxBase: annualPropTax,
     costInflation: a.costInflation, investmentReturn: a.investmentReturn,
     persons, pmiMonthlyBase, pmiDropMonth, maxYears,
+    rentalAnnualBase: adjRental * 12, tenantRentGrowth: a.tenantRentGrowth, depreciableBase,
   });
-  const { taxSavings, pmiSavings } = schedules;
+  const { taxSavings, pmiSavings, rentalIncome } = schedules;
 
   // --- Snapshot at any year ---
   const snapshotAtYear = (yr: number): Snapshot => {
@@ -59,15 +73,17 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
     const insuranceAtYr = insurance * inflationFactor;
     const repairsAtYr = repairs * inflationFactor;
     const adjRentalAtYr = adjRental * (1 + a.tenantRentGrowth) ** (yr - 1);
-    const ownerCostsAtYr = mortgage + pmiMonthly + taxAtYr + insuranceAtYr + repairsAtYr;
+    // Mortgage payment stops once the loan is paid off (after the loan term)
+    const mortgageAtYr = yr <= a.loanTermYears ? mortgage : 0;
+    const ownerCostsAtYr = mortgageAtYr + pmiMonthly + taxAtYr + insuranceAtYr + repairsAtYr;
 
     // Buyer monthly cost (PMI included when active)
     const buyerMonthly = ownerCostsAtYr - adjRentalAtYr;
 
     const renterMonthly = a.currentMonthlyRent * (1 + a.personalRentGrowth) ** (yr - 1);
 
-    // Home value and equity
-    const homeVal = s.homePrice * (1 + a.homeAppreciation) ** yr;
+    // Home value and equity (floor at 0 so appreciation <= -100% can't go negative)
+    const homeVal = Math.max(0, s.homePrice * (1 + a.homeAppreciation) ** yr);
     const saleProceeds = homeVal * (1 - a.sellerClosingRate);
     const remLoan = yr >= a.loanTermYears ? 0
       : remainingBalance(a.interestRate, mortgage, loan, months);
@@ -80,35 +96,48 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
     // Tax detail for this year
     const annualInterestPaid = yr > 0 && yr <= maxYears
       ? interestInYear(a.interestRate, mortgage, loan, yr, a.loanTermYears) : 0;
-    const annualTaxSavings = yr > 0 && yr <= maxYears ? taxSavings.totalSchedule[yr] : 0;
+    const annualTaxSavings = scheduleAt(taxSavings.totalSchedule, yr);
 
     // --- Buyer wealth ---
+    // Capital gains on sale, split by occupancy: the Section 121 exclusion applies only
+    // to the owner-occupied share of appreciation; the rented share is taxed at the
+    // capital-gains rate; and accumulated depreciation is recaptured (capped at 25%).
+    // cumDep is straight-line depreciation taken through this year on the rented building.
     const homeGain = homeVal - s.homePrice;
+    const cumDep = Math.min(depreciableBase, (depreciableBase / 27.5) * yr);
     let capitalGainsTaxOnSale = 0;
     const ppCapGainsTaxSale: number[] = [];
     for (const pr of persons) {
-      const pGain = homeGain * pr.ownershipShare;
-      const pExclusion = pr.filingStatus === "married" ? 500000 : 250000;
-      const pTax = Math.max(0, pGain - pExclusion) * pr.capitalGainsTaxRate;
+      const pTax = saleCapitalGainsTax({
+        apprecGain: homeGain * pr.ownershipShare,
+        accumulatedDepreciation: cumDep * pr.ownershipShare,
+        ownerOccupiedFraction,
+        exclusion: pr.filingStatus === "married" ? 500000 : 250000,
+        capitalGainsRate: pr.capitalGainsTaxRate,
+        marginalRate: pr.marginalTaxRate,
+      });
       ppCapGainsTaxSale.push(pTax);
       capitalGainsTaxOnSale += pTax;
     }
 
     const inv = a.investmentReturn;
     const leftoverFV = buyerLeftover * (1 + inv) ** yr;
-    const cumTaxSavFV = yr > 0 && yr <= maxYears ? taxSavings.totalFV[yr] : taxSavings.totalFV[maxYears];
-    const rentalIncomeFV = adjRental > 0 ? fvGrowingAnnuity(adjRental * 12, a.tenantRentGrowth, inv, yr) : 0;
-    const cumRentalReceived = adjRental * 12 * geometricSum(a.tenantRentGrowth, yr);
+    const cumTaxSavFV = scheduleAt(taxSavings.totalFV, yr);
+    const cumRentalFV = scheduleAt(rentalIncome.totalFV, yr); // after-tax rental income, reinvested
 
     let buyerInvCapGainsTax = 0;
     const ppBuyerInvCapGainsTax: number[] = [];
+    const ppRentalFV: number[] = [];
     for (let p = 0; p < persons.length; p++) {
       const pr = persons[p];
       const share = pr.ownershipShare;
-      const pTaxSavFV = yr > 0 && yr <= maxYears ? taxSavings.perPerson[p].fv[yr] : taxSavings.perPerson[p].fv[maxYears];
-      const pTaxContrib = yr > 0 && yr <= maxYears ? taxSavings.perPerson[p].contrib[yr] : taxSavings.perPerson[p].contrib[maxYears];
-      const pInvFV = leftoverFV * share + pTaxSavFV + rentalIncomeFV * share;
-      const pCostBasis = buyerLeftover * share + pTaxContrib + cumRentalReceived * share;
+      const pTaxSavFV = scheduleAt(taxSavings.perPerson[p].fv, yr);
+      const pTaxContrib = scheduleAt(taxSavings.perPerson[p].contrib, yr);
+      const pRentalFV = scheduleAt(rentalIncome.perPerson[p].fv, yr);
+      const pRentalContrib = scheduleAt(rentalIncome.perPerson[p].contrib, yr);
+      ppRentalFV.push(pRentalFV);
+      const pInvFV = leftoverFV * share + pTaxSavFV + pRentalFV;
+      const pCostBasis = buyerLeftover * share + pTaxContrib + pRentalContrib;
       const pGains = Math.max(0, pInvFV - pCostBasis);
       const pTax = pGains * pr.capitalGainsTaxRate;
       ppBuyerInvCapGainsTax.push(pTax);
@@ -119,23 +148,29 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
       { label: "Home Equity", value: equity, sign: "+" },
       { label: "Invested Leftover Cash", value: leftoverFV, sign: "+" },
       { label: "Tax Savings (reinvested)", value: cumTaxSavFV, sign: "+" },
-      { label: "Rental Income (reinvested)", value: rentalIncomeFV, sign: "+" },
+      { label: "Rental Income (reinvested, after tax)", value: cumRentalFV, sign: "+" },
       { label: "Capital Gains Tax (sale)", value: capitalGainsTaxOnSale, sign: "-" },
       { label: "Capital Gains Tax (investments)", value: buyerInvCapGainsTax, sign: "-" },
     ]);
     const buyerWealth = buyerWealthTraced.value;
 
     // --- Renter wealth ---
+    // The renter invests the mortgage-equivalent only while the buyer is actually paying it
+    // (years 1..loanTerm); after payoff there is no mortgage to "save", so the accumulated
+    // pot simply compounds. Without this, extending past the loan term would invest a phantom
+    // mortgage forever (also wrong today for any loan term shorter than the display horizon).
+    const mortYears = Math.min(yr, a.loanTermYears);
+    const postPayoffYears = Math.max(0, yr - a.loanTermYears);
     const lumpFV = renterLump * (1 + inv) ** yr;
-    const mortSavFV = fvConstantAnnuity(mortgage * 12, inv, yr);
+    const mortSavFV = fvConstantAnnuity(mortgage * 12, inv, mortYears) * (1 + inv) ** postPayoffYears;
     const costSavFV = fvGrowingAnnuity(varCosts * 12, a.costInflation, inv, yr);
     const rentPaidFV = fvGrowingAnnuity(a.currentMonthlyRent * 12, a.personalRentGrowth, inv, yr);
-    const cumPmiSavFV = yr > 0 && yr <= maxYears ? pmiSavings.fv[yr] : pmiSavings.fv[maxYears];
+    const cumPmiSavFV = scheduleAt(pmiSavings.fv, yr);
     const renterWealthPreTax = lumpFV + mortSavFV + costSavFV + cumPmiSavFV - rentPaidFV;
 
-    const mortContrib = mortgage * 12 * yr;
+    const mortContrib = mortgage * 12 * mortYears;
     const costContrib = varCosts * 12 * geometricSum(a.costInflation, yr);
-    const pmiCostBasis = yr > 0 && yr <= maxYears ? pmiSavings.costBasis[yr] : pmiSavings.costBasis[maxYears];
+    const pmiCostBasis = scheduleAt(pmiSavings.costBasis, yr);
     const rentPaid = a.currentMonthlyRent * 12 * geometricSum(a.personalRentGrowth, yr);
     const renterCostBasis = renterLump + mortContrib + costContrib + pmiCostBasis - rentPaid;
     const investmentGains = Math.max(0, renterWealthPreTax - renterCostBasis);
@@ -162,12 +197,12 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
     // --- Per-person snapshots ---
     const personSnapshots: PersonSnapshot[] = persons.map((pr, p) => {
       const share = pr.ownershipShare;
-      const pTaxSavFV = yr > 0 && yr <= maxYears ? taxSavings.perPerson[p].fv[yr] : taxSavings.perPerson[p].fv[maxYears];
+      const pTaxSavFV = scheduleAt(taxSavings.perPerson[p].fv, yr);
       const pBuyerWealthTraced = traced(`${pr.name} Net Worth if Buying`, [
         { label: "Home Equity (share)", value: equity * share, sign: "+" },
         { label: "Invested Leftover Cash", value: leftoverFV * share, sign: "+" },
         { label: "Tax Savings (reinvested)", value: pTaxSavFV, sign: "+" },
-        { label: "Rental Income (reinvested)", value: rentalIncomeFV * share, sign: "+" },
+        { label: "Rental Income (reinvested, after tax)", value: ppRentalFV[p], sign: "+" },
         { label: "Capital Gains Tax (sale)", value: ppCapGainsTaxSale[p], sign: "-" },
         { label: "Capital Gains Tax (investments)", value: ppBuyerInvCapGainsTax[p], sign: "-" },
       ]);
@@ -179,13 +214,13 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
         name: pr.name,
         ownershipShare: share,
         monthlyContribution: buyerMonthly * share,
-        annualTaxSavings: yr > 0 && yr <= maxYears ? taxSavings.perPerson[p].schedule[yr] : 0,
+        annualTaxSavings: scheduleAt(taxSavings.perPerson[p].schedule, yr),
         capitalGainsTaxOnSale: ppCapGainsTaxSale[p],
         investmentCapGainsTax: ppInvCapGainsTax[p],
         buyerWealth: pBuyerWealthTraced.value,
         renterWealth: pRenterWealthTraced.value,
         buyAdvantage: pBuyerWealthTraced.value - pRenterWealthTraced.value,
-        investedSavingsFV: leftoverFV * share + pTaxSavFV + rentalIncomeFV * share,
+        investedSavingsFV: leftoverFV * share + pTaxSavFV + ppRentalFV[p],
         buyerWealthTraced: pBuyerWealthTraced,
         renterWealthTraced: pRenterWealthTraced,
       };
@@ -193,7 +228,7 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
 
     // --- Cost breakdown ---
     const breakdownItems = [
-      { label: "Mortgage", value: mortgage, color: "#e74c3c" },
+      { label: "Mortgage", value: mortgageAtYr, color: "#e74c3c" },
       { label: "Property Tax", value: taxAtYr, color: "#3498db" },
       { label: "Repairs", value: repairsAtYr, color: "#f39c12" },
       { label: "Insurance", value: insuranceAtYr, color: "#2ecc71" },

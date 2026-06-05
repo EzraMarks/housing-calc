@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { $, pf } from "../format";
 
-export function EditableValue({ value, onChange, format = "dollar", formula, onFormulaChange }: {
+export function EditableValue({ value, onChange, format = "dollar", formula, onFormulaChange, min, max }: {
   value: number; onChange: (v: number) => void; format?: "dollar" | "percent" | "number";
   formula?: string; onFormulaChange?: (f: string | undefined) => void;
+  min?: number; max?: number;
 }) {
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState("");
@@ -20,6 +21,8 @@ export function EditableValue({ value, onChange, format = "dollar", formula, onF
     } catch { return; }
     if (!isFinite(v)) return;
     if (format === "percent") v /= 100;
+    if (min != null && v < min) v = min;
+    if (max != null && v > max) v = max;
     onChange(v);
     if (onFormulaChange) {
       const isFormula = /[+\-*/]/.test(expr) && !/^-?\d+\.?\d*$/.test(expr);

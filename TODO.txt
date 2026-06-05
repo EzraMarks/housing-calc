@@ -1,0 +1,14 @@
+I would also like a liquidity model - how much money each person has in their personal investment account at a given time. buying may mean you have more value, but that isn't helpful if you don't have access to it.
+
+Allow for modeling HOA fees (or maybe that can just be done as the percentage maintenance, because if you have an HOA you're not paying your own)
+
+Refactor things to be more declaritive and auditable, basically want all the calculations to be fully explainable
+
+Add tests for the calc engine
+
+Big refactor — code has grown organically and needs cleanup
+
+
+TODO: in Somerville specifically, property tax values are discounted for owner-occupants
+TODO: make sure that all maintenance costs and such are included in tax detuctions
+TODO: Actually model the value of the land vs. the house

@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
 import type { Scenario, Assumptions, Person, ExitConfig, FilingStatus, CalcResult, SaveData } from "./types";
-import { calcAll, calcExit } from "./calc/index";
+import { calcAll, calcExit, calcWithRanges } from "./calc/index";
+import type { RangedResult } from "./calc/index";
 import { TracedValue } from "./components/TracedValue";
 import { InfoBubble, LabelWithTip } from "./components/InfoBubble";
 import { CostBar } from "./components/CostBar";
@@ -22,11 +23,12 @@ const defaultPerson: Person = {
 
 const defaultA: Assumptions = {
   interestRate: 0.062, tenantRentGrowth: 0.03, personalRentGrowth: 0.04,
-  costInflation: 0.03, homeAppreciation: 0.03, loanTermYears: 30,
+  costInflation: 0.03, homeAppreciation: 0.03, loanTermYears: 30, horizonYears: 30,
   repairRate: 0.009, propertyTaxRate: 0.01, insuranceRate: 0.002,
   buyerClosingRate: 0.03, sellerClosingRate: 0.05, rentalIncomeFactor: 0.80,
   currentMonthlyRent: 4800, investmentReturn: 0.08,
-  maxDownPayment: 300000, pmiRate: 0.007,
+  maxDownPayment: 300000, pmiRate: 0.007, landFraction: 0.5,
+  residentialExemption: 0, incomeGrowth: 0.03,
   persons: [defaultPerson],
 };
 
@@ -78,8 +80,10 @@ export default function App() {
     saveToStorage({ assumptions: a, scenarios, exitConfig });
   }, [a, scenarios, exitConfig]);
 
-  const results = useMemo(() => scenarios.map((s) => calcAll(s, a)), [scenarios, a]);
-  const r = results[selected];
+  const rangedResults = useMemo(() => scenarios.map((s) => calcWithRanges(s, a)), [scenarios, a]);
+  const results = useMemo(() => rangedResults.map((rr) => rr.base), [rangedResults]);
+  const rr = rangedResults[selected];
+  const r = rr.base;
   const s = scenarios[selected];
 
   const exitResult = useMemo(() => {
@@ -88,6 +92,7 @@ export default function App() {
       ...exitConfig,
       scenarioIndex: Math.min(exitConfig.scenarioIndex, scenarios.length - 1),
       departingPersonIndex: Math.min(exitConfig.departingPersonIndex, a.persons.length - 1),
+      exitYear: Math.min(exitConfig.exitYear, a.horizonYears - 1),
     };
     return calcExit(scenarios[ec.scenarioIndex], a, ec);
   }, [viewMode, scenarios, a, exitConfig]);
@@ -113,6 +118,15 @@ export default function App() {
       return { ...prev, formulas };
     });
   };
+  const rangeFor = (k: string) => a.ranges?.[k];
+  const setRange = (k: string) => (r: number | undefined) => {
+    setA((prev) => {
+      const ranges = { ...prev.ranges };
+      if (r) ranges[k] = r; else delete ranges[k];
+      return { ...prev, ranges };
+    });
+  };
+  const hasRanges = !!(a.ranges && Object.values(a.ranges).some((v) => v && v > 0));
 
   const addScenario = () => {
     setScenarios((prev) => [...prev, { ...blankScenario }]);
@@ -146,7 +160,15 @@ export default function App() {
     input.click();
   }, []);
 
-  const years = [1, 5, 10, 15, 20, 25, 30];
+  const horizon = a.horizonYears;
+  // Milestone years to show in the timeline, generated up to the (configurable) horizon.
+  const years = (() => {
+    const ys = [1];
+    for (let y = 5; y <= horizon; y += 5) ys.push(y);
+    if (ys[ys.length - 1] !== horizon) ys.push(horizon);
+    return ys;
+  })();
+  const vy = Math.min(viewYear, horizon); // clamp the slider/view year to the horizon
 
   return (
     <div style={{ minHeight: "100vh", background: "#0f0f1a", color: "#e0e0e0",
@@ -199,63 +221,80 @@ export default function App() {
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Loan</div>
             <AssumptionRow label="Interest Rate" value={a.interestRate} onChange={upd("interestRate")} format="percent"
-              formula={aFormulaFor("interestRate")} onFormulaChange={setAFormula("interestRate")} />
+              formula={aFormulaFor("interestRate")} onFormulaChange={setAFormula("interestRate")} min={0} />
             <AssumptionRow label="Loan Term" value={a.loanTermYears} onChange={upd("loanTermYears")} format="number"
               tip="Length of the mortgage in years. Affects monthly payment size and how fast you build equity."
-              formula={aFormulaFor("loanTermYears")} onFormulaChange={setAFormula("loanTermYears")} />
+              formula={aFormulaFor("loanTermYears")} onFormulaChange={setAFormula("loanTermYears")} min={1} />
+            <AssumptionRow label="Analysis Horizon" value={a.horizonYears} onChange={upd("horizonYears")} format="number"
+              tip="How many years the analysis runs. Extend past the loan term (e.g. to 40) to see the picture after the mortgage is paid off, when the owner's monthly cost drops sharply."
+              formula={aFormulaFor("horizonYears")} onFormulaChange={setAFormula("horizonYears")} min={1} />
             <AssumptionRow label="Closing (Buy)" value={a.buyerClosingRate} onChange={upd("buyerClosingRate")} format="percent"
               tip="One-time costs when purchasing (title, escrow, origination fees, etc.) as a % of home price. Added to your upfront cash outlay."
-              formula={aFormulaFor("buyerClosingRate")} onFormulaChange={setAFormula("buyerClosingRate")} />
+              formula={aFormulaFor("buyerClosingRate")} onFormulaChange={setAFormula("buyerClosingRate")} min={0} />
             <AssumptionRow label="Closing (Sell)" value={a.sellerClosingRate} onChange={upd("sellerClosingRate")} format="percent"
               tip="Costs when you eventually sell (agent commissions, transfer taxes, etc.) as a % of sale price. Deducted from your home equity."
-              formula={aFormulaFor("sellerClosingRate")} onFormulaChange={setAFormula("sellerClosingRate")} />
+              formula={aFormulaFor("sellerClosingRate")} onFormulaChange={setAFormula("sellerClosingRate")} min={0} />
             <AssumptionRow label="PMI Rate" value={a.pmiRate} onChange={upd("pmiRate")} format="percent"
               tip="Annual PMI (private mortgage insurance) as a % of the original loan. Required when down payment is less than 20%. Drops off when loan balance reaches 80% of home price."
-              formula={aFormulaFor("pmiRate")} onFormulaChange={setAFormula("pmiRate")} />
+              formula={aFormulaFor("pmiRate")} onFormulaChange={setAFormula("pmiRate")} min={0} />
           </div>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Growth Rates</div>
             <AssumptionRow label="Rental Income Growth" value={a.tenantRentGrowth} onChange={upd("tenantRentGrowth")} format="percent"
               tip="Annual increase in rent you collect from tenants living in your property. Only matters if you have rental income."
-              formula={aFormulaFor("tenantRentGrowth")} onFormulaChange={setAFormula("tenantRentGrowth")} />
+              formula={aFormulaFor("tenantRentGrowth")} onFormulaChange={setAFormula("tenantRentGrowth")}
+              range={rangeFor("tenantRentGrowth")} onRangeChange={setRange("tenantRentGrowth")} />
             <AssumptionRow label="Your Rent Growth" value={a.personalRentGrowth} onChange={upd("personalRentGrowth")} format="percent"
               tip="Annual increase in rent you'd pay if you don't buy. Used to calculate the renter cost over time."
-              formula={aFormulaFor("personalRentGrowth")} onFormulaChange={setAFormula("personalRentGrowth")} />
+              formula={aFormulaFor("personalRentGrowth")} onFormulaChange={setAFormula("personalRentGrowth")}
+              range={rangeFor("personalRentGrowth")} onRangeChange={setRange("personalRentGrowth")} />
             <AssumptionRow label="Cost Inflation" value={a.costInflation} onChange={upd("costInflation")} format="percent"
               tip="Annual increase in property tax, insurance, and repair costs. Mortgage payment stays fixed."
-              formula={aFormulaFor("costInflation")} onFormulaChange={setAFormula("costInflation")} />
+              formula={aFormulaFor("costInflation")} onFormulaChange={setAFormula("costInflation")}
+              range={rangeFor("costInflation")} onRangeChange={setRange("costInflation")} />
             <AssumptionRow label="Home Appreciation" value={a.homeAppreciation} onChange={upd("homeAppreciation")} format="percent"
               tip="Annual increase in the home's market value. Drives your equity growth over time."
-              formula={aFormulaFor("homeAppreciation")} onFormulaChange={setAFormula("homeAppreciation")} />
+              formula={aFormulaFor("homeAppreciation")} onFormulaChange={setAFormula("homeAppreciation")}
+              range={rangeFor("homeAppreciation")} onRangeChange={setRange("homeAppreciation")} />
             <AssumptionRow label="Alt. Investment Return" value={a.investmentReturn} onChange={upd("investmentReturn")} format="percent"
               tip="Annual return you'd earn investing the down payment and monthly savings elsewhere (stocks, bonds, etc.) instead of buying a house. This is the counterfactual that 'Renter Wealth' is based on."
-              formula={aFormulaFor("investmentReturn")} onFormulaChange={setAFormula("investmentReturn")} />
+              formula={aFormulaFor("investmentReturn")} onFormulaChange={setAFormula("investmentReturn")}
+              range={rangeFor("investmentReturn")} onRangeChange={setRange("investmentReturn")} />
+            <AssumptionRow label="Income Growth" value={a.incomeGrowth} onChange={upd("incomeGrowth")} format="percent"
+              tip="Annual growth of take-home pay. Used only to put housing cost and the buy-vs-rent advantage in perspective of income — it does not change the core calc. Often ~inflation."
+              formula={aFormulaFor("incomeGrowth")} onFormulaChange={setAFormula("incomeGrowth")} />
           </div>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Other</div>
             <AssumptionRow label="Property Tax" value={a.propertyTaxRate} onChange={upd("propertyTaxRate")} format="percent"
               tip="Annual property tax as a % of home price."
-              formula={aFormulaFor("propertyTaxRate")} onFormulaChange={setAFormula("propertyTaxRate")} />
+              formula={aFormulaFor("propertyTaxRate")} onFormulaChange={setAFormula("propertyTaxRate")} min={0} />
             <AssumptionRow label="Insurance" value={a.insuranceRate} onChange={upd("insuranceRate")} format="percent"
               tip="Annual homeowners insurance as a % of home price."
-              formula={aFormulaFor("insuranceRate")} onFormulaChange={setAFormula("insuranceRate")} />
+              formula={aFormulaFor("insuranceRate")} onFormulaChange={setAFormula("insuranceRate")} min={0} />
             <AssumptionRow label="Repairs" value={a.repairRate} onChange={upd("repairRate")} format="percent"
               tip="Annual maintenance and repair budget as a % of home price. Common rule of thumb is 1%."
-              formula={aFormulaFor("repairRate")} onFormulaChange={setAFormula("repairRate")} />
+              formula={aFormulaFor("repairRate")} onFormulaChange={setAFormula("repairRate")} min={0} />
             <AssumptionRow label="Net Rental Factor" value={a.rentalIncomeFactor} onChange={upd("rentalIncomeFactor")} format="percent"
               tip="% of gross rental income you actually keep after vacancy, management fees, and tenant turnover costs. At 80%, a $5,000 gross rent counts as $4,000."
-              formula={aFormulaFor("rentalIncomeFactor")} onFormulaChange={setAFormula("rentalIncomeFactor")} />
+              formula={aFormulaFor("rentalIncomeFactor")} onFormulaChange={setAFormula("rentalIncomeFactor")} min={0} max={1} />
             <AssumptionRow label="Your Current Rent" value={a.currentMonthlyRent} onChange={upd("currentMonthlyRent")}
               tip="Total monthly rent you currently pay (or would pay if not buying). Used to calculate the renter side of the comparison."
-              formula={aFormulaFor("currentMonthlyRent")} onFormulaChange={setAFormula("currentMonthlyRent")} />
+              formula={aFormulaFor("currentMonthlyRent")} onFormulaChange={setAFormula("currentMonthlyRent")} min={0} />
             <AssumptionRow label="Max Down Payment" value={a.maxDownPayment} onChange={upd("maxDownPayment")}
               tip="The most cash you could put down across any scenario. Normalizes the comparison: if a scenario uses less than this, the remainder is invested. The renter path invests this full amount."
-              formula={aFormulaFor("maxDownPayment")} onFormulaChange={setAFormula("maxDownPayment")} />
+              formula={aFormulaFor("maxDownPayment")} onFormulaChange={setAFormula("maxDownPayment")} min={0} />
+            <AssumptionRow label="Land Value (default)" value={a.landFraction} onChange={upd("landFraction")} format="percent"
+              tip="Default share of a property's price that is land. Land doesn't depreciate, so only the building portion shelters rental income. High-cost areas are often 50%+ land. Override per property below."
+              formula={aFormulaFor("landFraction")} onFormulaChange={setAFormula("landFraction")} min={0} max={1} />
+            <AssumptionRow label="Residential Exemption" value={a.residentialExemption} onChange={upd("residentialExemption")}
+              tip="Owner-occupant assessed-value reduction (MA residential exemption), subtracted from a home's value before property tax. Applies only to properties you live in. FY2026: Somerville ≈ $417,000, Cambridge ≈ $510,208. Set 0 if not applicable. Override per property below."
+              formula={aFormulaFor("residentialExemption")} onFormulaChange={setAFormula("residentialExemption")} min={0} />
           </div>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>
               Co-Owners
-              <InfoBubble tip="Each co-owner has their own tax bracket, filing status, and ownership share. Tax deductions and capital gains exclusions are computed per person." />
+              <InfoBubble tip="Each co-owner is a separate tax return. 'Married' means that person files jointly with a spouse OUTSIDE this group (giving them the higher standard deduction and $500k gains exclusion) — not married to another co-owner. Deductions, ownership share, and capital-gains exclusions are computed per person." />
             </div>
             {a.persons.map((person, pi) => (
               <div key={pi} style={{ background: "#1a1a30", borderRadius: 6, padding: "6px 8px", marginBottom: 6 }}>
@@ -280,15 +319,19 @@ export default function App() {
                   <span style={{ color: "#666" }}>Tax Rate</span>
                   <EditableValue value={person.marginalTaxRate}
                     onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, marginalTaxRate: v } : pr) }))}
-                    format="percent" />
+                    format="percent" min={0} max={1} />
                   <span style={{ color: "#666" }}>Cap Gains</span>
                   <EditableValue value={person.capitalGainsTaxRate}
                     onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, capitalGainsTaxRate: v } : pr) }))}
-                    format="percent" />
+                    format="percent" min={0} max={1} />
                   <span style={{ color: "#666" }}>Share</span>
                   <EditableValue value={person.ownershipShare}
                     onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, ownershipShare: v } : pr) }))}
-                    format="percent" />
+                    format="percent" min={0} max={1} />
+                  <span style={{ color: "#666" }}>Take-Home/mo</span>
+                  <EditableValue value={person.takeHomeMonthly ?? 0}
+                    onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, takeHomeMonthly: v } : pr) }))}
+                    min={0} />
                 </div>
               </div>
             ))}
@@ -322,8 +365,9 @@ export default function App() {
       {viewMode === "compare" && (<>
       {/* SCENARIO CARDS */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
-        {results.map((res, i) => (
-          <ComparisonCard key={i} result={res} isSelected={i === selected}
+        {rangedResults.map((rres, i) => (
+          <ComparisonCard key={i} result={rres.base} lowResult={rres.low} highResult={rres.high}
+            isSelected={i === selected}
             onClick={() => setSelected(i)} onRemove={() => removeScenario(i)} canRemove={scenarios.length > 1} />
         ))}
         <div onClick={addScenario} style={{
@@ -345,26 +389,36 @@ export default function App() {
           }} />
           <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "5px 10px", fontSize: 13, marginBottom: 14 }}>
             <LabelWithTip label="Home Price" />
-            <span style={{ textAlign: "right" }}><EditableValue value={s.homePrice} onChange={updS("homePrice")} formula={formulaFor("homePrice")} onFormulaChange={setFormula("homePrice")} /></span>
+            <span style={{ textAlign: "right" }}><EditableValue value={s.homePrice} onChange={updS("homePrice")} formula={formulaFor("homePrice")} onFormulaChange={setFormula("homePrice")} min={0} /></span>
             <LabelWithTip label="Down Payment" />
-            <span style={{ textAlign: "right" }}><EditableValue value={s.downPayment} onChange={updS("downPayment")} formula={formulaFor("downPayment")} onFormulaChange={setFormula("downPayment")} /></span>
+            <span style={{ textAlign: "right" }}><EditableValue value={s.downPayment} onChange={updS("downPayment")} formula={formulaFor("downPayment")} onFormulaChange={setFormula("downPayment")} min={0} /></span>
             <LabelWithTip label="Closing Costs" tip="Upfront buyer closing costs, calculated from the Closing (Buy) rate in Assumptions." />
             <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: "#ccc" }}>{$(r.closing)}</span>
             <LabelWithTip label="Loan" />
             <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: "#ccc" }}>{$(r.loan)}</span>
             <LabelWithTip label="Gross Rental Income" tip="Monthly rent you'd collect from tenants before vacancy and management costs. Adjusted by the Net Rental Factor in Assumptions." />
-            <span style={{ textAlign: "right" }}><EditableValue value={s.grossMonthlyRental} onChange={updS("grossMonthlyRental")} formula={formulaFor("grossMonthlyRental")} onFormulaChange={setFormula("grossMonthlyRental")} /></span>
+            <span style={{ textAlign: "right" }}><EditableValue value={s.grossMonthlyRental} onChange={updS("grossMonthlyRental")} formula={formulaFor("grossMonthlyRental")} onFormulaChange={setFormula("grossMonthlyRental")} min={0} /></span>
+            <LabelWithTip label="Owner-Occupied" tip="Share of this property you live in. This only changes TAXES — not the rent you collect or the rent you avoid: the capital-gains exclusion applies to your portion of the gain, while the rented portion is taxed but can be depreciated. Because depreciation is so valuable, renting out more (a lower %) often shows a higher buying advantage. 100% = pure primary residence; 0% = pure investment." />
+            <span style={{ textAlign: "right" }}><EditableValue value={s.ownerOccupiedFraction ?? 1} onChange={updS("ownerOccupiedFraction")} format="percent" min={0} max={1} /></span>
+            <LabelWithTip label="Land Value" tip="Share of the price that is non-depreciable land. Defaults to the global value in Assumptions. Only the building portion of the rented share depreciates." />
+            <span style={{ textAlign: "right" }}><EditableValue value={s.landFraction ?? a.landFraction} onChange={updS("landFraction")} format="percent" min={0} max={1} /></span>
+            <LabelWithTip label="Property Tax" tip="This property's tax rate (defaults to the global rate). Set per city — e.g. Somerville ≈ 1.10%, Cambridge ≈ 0.67%." />
+            <span style={{ textAlign: "right" }}><EditableValue value={s.propertyTaxRate ?? a.propertyTaxRate} onChange={updS("propertyTaxRate")} format="percent" min={0} /></span>
+            <LabelWithTip label="Residential Exemption" tip="Owner-occupant assessed-value reduction for this property (defaults to global). Somerville ≈ $417k, Cambridge ≈ $510k; only applies if you live here (Owner-Occupied > 0)." />
+            <span style={{ textAlign: "right" }}><EditableValue value={s.residentialExemption ?? a.residentialExemption} onChange={updS("residentialExemption")} min={0} /></span>
           </div>
 
           {/* Year slider — everything below updates with it */}
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>Year {viewYear}</span>
-            <input type="range" min={1} max={30} value={viewYear} onChange={(e) => setViewYear(Number(e.target.value))}
+            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>Year {vy}</span>
+            <input type="range" min={1} max={horizon} value={vy} onChange={(e) => setViewYear(Number(e.target.value))}
               style={{ flex: 1, accentColor: "#82b1ff" }} />
           </div>
 
           {(() => {
-            const snap = r.snapshotAtYear(viewYear);
+            const snap = r.snapshotAtYear(vy);
+            const lowSnap = rr.low?.snapshotAtYear(vy);
+            const highSnap = rr.high?.snapshotAtYear(vy);
             const diff = snap.buyerMonthly - snap.renterMonthly;
             return (<>
               <CostBar breakdown={snap.costBreakdown} rental={snap.adjRental} total={snap.buyerMonthly} />
@@ -405,8 +459,15 @@ export default function App() {
                 <LabelWithTip label="Net Worth if Renting" tip="Click [+] to see the formula breakdown." />
                 <span style={{ textAlign: "right" }}><TracedValue traced={snap.renterWealthTraced} /></span>
                 <span style={{ color: "#aaa", fontWeight: 700, paddingTop: 4, borderTop: "1px solid #2a2a3e" }}>Buying Advantage</span>
-                <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, paddingTop: 4,
-                  borderTop: "1px solid #2a2a3e", color: snap.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap.buyAdvantage)}</span>
+                <span style={{ textAlign: "right", paddingTop: 4, borderTop: "1px solid #2a2a3e" }}>
+                  <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700,
+                    color: snap.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap.buyAdvantage)}</span>
+                  {lowSnap && highSnap && (() => {
+                    const lo = lowSnap.buyAdvantage, hi = highSnap.buyAdvantage;
+                    const c = lo > 0 && hi > 0 ? "#2ecc71" : lo < 0 && hi < 0 ? "#e74c3c" : "#d4a017";
+                    return <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: c }}>{$(lo)} to {$(hi)}</div>;
+                  })()}
+                </span>
               </div>
 
               {snap.persons.length > 1 && (
@@ -428,6 +489,56 @@ export default function App() {
                   ))}
                 </div>
               )}
+
+              {(() => {
+                const incomes = a.persons.map((p) => (p.takeHomeMonthly ?? 0) * (1 + a.incomeGrowth) ** (vy - 1));
+                const totalIncome = incomes.reduce((sum, x) => sum + x, 0);
+                if (totalIncome <= 0) return null;
+                const fmtPct = (cost: number) => {
+                  const v = (cost / totalIncome) * 100;
+                  return (v < 0 ? "−" : "") + Math.abs(v).toFixed(0) + "%";
+                };
+                const advYears = snap.buyAdvantage / (totalIncome * 12);
+                const stretchColor = (cost: number) => (cost / totalIncome > 0.36 ? "#e74c3c" : "#ccc");
+                return (
+                  <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 8, marginTop: 8 }}>
+                    <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 6 }}>
+                      vs. Take-Home Income (Year {vy})
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12 }}>
+                      <span style={{ color: "#888" }}>Buy cost / income</span>
+                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: stretchColor(snap.buyerMonthly) }}>{fmtPct(snap.buyerMonthly)}</span>
+                      <span style={{ color: "#888" }}>Rent cost / income</span>
+                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: stretchColor(snap.renterMonthly) }}>{fmtPct(snap.renterMonthly)}</span>
+                      <span style={{ color: "#aaa", fontWeight: 600 }}>Buying advantage</span>
+                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, color: advYears >= 0 ? "#2ecc71" : "#e74c3c" }}>
+                        {(advYears < 0 ? "−" : "") + Math.abs(advYears).toFixed(1)} yrs of income
+                      </span>
+                    </div>
+                    {a.persons.length > 1 && (
+                      <div style={{ marginTop: 6, fontSize: 10, color: "#777" }}>
+                        {a.persons.map((p, pi) => {
+                          const inc = incomes[pi];
+                          const ps = snap.persons[pi];
+                          return (
+                            <div key={pi} style={{ display: "flex", justifyContent: "space-between", padding: "1px 0" }}>
+                              <span>{p.name}</span>
+                              <span style={{ fontFamily: "'IBM Plex Mono', monospace" }}>
+                                {inc > 0
+                                  ? `housing ${((ps.monthlyContribution / inc) * 100).toFixed(0)}% · adv ${(ps.buyAdvantage / (inc * 12)).toFixed(1)} yrs`
+                                  : "set income"}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 9, color: "#555", marginTop: 4 }}>
+                      Housing as a share of take-home (~28&ndash;36% is the usual comfort zone). Advantage = net-worth gain &divide; annual take-home.
+                    </div>
+                  </div>
+                );
+              })()}
             </>);
           })()}
         </div>
@@ -449,6 +560,13 @@ export default function App() {
           </div>
           {years.map((yr) => {
             const snap = r.snapshotAtYear(yr);
+            const lowSnap = rr.low?.snapshotAtYear(yr);
+            const highSnap = rr.high?.snapshotAtYear(yr);
+            const lowAdv = lowSnap?.buyAdvantage;
+            const highAdv = highSnap?.buyAdvantage;
+            const rangeColor = lowAdv != null && highAdv != null
+              ? (lowAdv > 0 && highAdv > 0 ? "#27ae60" : lowAdv < 0 && highAdv < 0 ? "#c0392b" : "#d4a017")
+              : undefined;
             return (
               <div key={yr} style={{ display: "grid", gridTemplateColumns: "50px 1fr 1fr 1fr 1fr 1fr", gap: 6,
                 padding: "8px 0", borderBottom: "1px solid #1a1a2e", alignItems: "center", fontSize: 12 }}>
@@ -457,12 +575,19 @@ export default function App() {
                 <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.renterMonthly)}</span>
                 <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.buyerWealth)}</span>
                 <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "#ccc" }}>{$(snap.renterWealth)}</span>
-                <span style={{
-                  fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, fontSize: 11,
-                  padding: "2px 6px", borderRadius: 4,
-                  color: "#fff", background: snap.buyAdvantage > 0 ? "#27ae60" : "#c0392b",
-                  display: "inline-block", width: "fit-content",
-                }}>{$(snap.buyAdvantage)}</span>
+                <span>
+                  <span style={{
+                    fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, fontSize: 11,
+                    padding: "2px 6px", borderRadius: 4,
+                    color: "#fff", background: snap.buyAdvantage > 0 ? "#27ae60" : "#c0392b",
+                    display: "inline-block", width: "fit-content",
+                  }}>{$(snap.buyAdvantage)}</span>
+                  {lowAdv != null && highAdv != null && (
+                    <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: rangeColor, marginTop: 2, whiteSpace: "nowrap" }}>
+                      {$(lowAdv)} to {$(highAdv)}
+                    </div>
+                  )}
+                </span>
               </div>
             );
           })}
@@ -484,12 +609,15 @@ export default function App() {
           ...exitConfig,
           scenarioIndex: Math.min(exitConfig.scenarioIndex, scenarios.length - 1),
           departingPersonIndex: Math.min(exitConfig.departingPersonIndex, a.persons.length - 1),
+          exitYear: Math.min(exitConfig.exitYear, horizon - 1),
         };
         const er = exitResult;
         const updEC = (patch: Partial<ExitConfig>) => setExitConfig((p) => ({ ...p, ...patch }));
         const exitYears: number[] = [];
-        for (const yr of [1, 3, 5, ...(ec.exitYear > 5 ? [ec.exitYear] : []), ec.exitYear + 1, ec.exitYear + 5, ec.exitYear + 10, 15, 20, 25, 30]) {
-          if (yr >= 1 && yr <= 30 && !exitYears.includes(yr)) exitYears.push(yr);
+        const exitCandidates = [1, 3, 5, ec.exitYear, ec.exitYear + 1, ec.exitYear + 5, ec.exitYear + 10, horizon];
+        for (let y = 10; y <= horizon; y += 5) exitCandidates.push(y);
+        for (const yr of exitCandidates) {
+          if (yr >= 1 && yr <= horizon && !exitYears.includes(yr)) exitYears.push(yr);
         }
         exitYears.sort((a, b) => a - b);
         const baseResult = results[ec.scenarioIndex];
@@ -515,7 +643,7 @@ export default function App() {
 
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
               <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>Year {ec.exitYear}</span>
-              <input type="range" min={1} max={29} value={ec.exitYear} onChange={(e) => updEC({ exitYear: Number(e.target.value) })}
+              <input type="range" min={1} max={horizon - 1} value={ec.exitYear} onChange={(e) => updEC({ exitYear: Number(e.target.value) })}
                 style={{ flex: 1, accentColor: "#82b1ff" }} />
             </div>
 
@@ -535,7 +663,7 @@ export default function App() {
             {ec.mechanism === "replacement-tenant" && (
               <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12, marginBottom: 10 }}>
                 <LabelWithTip label="Replacement Rent" tip="Monthly rent from a new tenant occupying the departing person's space." />
-                <EditableValue value={ec.replacementRent} onChange={(v) => updEC({ replacementRent: v })} />
+                <EditableValue value={ec.replacementRent} onChange={(v) => updEC({ replacementRent: v })} min={0} />
               </div>
             )}
 
@@ -555,14 +683,21 @@ export default function App() {
             {ec.funding === "refinance" && (
               <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12, marginBottom: 10 }}>
                 <LabelWithTip label="Refi Rate" tip="Interest rate on the new refinanced mortgage." />
-                <EditableValue value={ec.refiRate} onChange={(v) => updEC({ refiRate: v })} format="percent" />
+                <EditableValue value={ec.refiRate} onChange={(v) => updEC({ refiRate: v })} format="percent" min={0} />
                 <LabelWithTip label="Refi Term" tip="New loan term in years." />
-                <EditableValue value={ec.refiTermYears} onChange={(v) => updEC({ refiTermYears: v })} format="number" />
+                <EditableValue value={ec.refiTermYears} onChange={(v) => updEC({ refiTermYears: v })} format="number" min={1} />
+              </div>
+            )}
+
+            {/* Exit warnings (infeasible exit, cash buyout exceeds savings, etc.) */}
+            {er && er.warnings.length > 0 && (
+              <div style={{ marginTop: 10, padding: "6px 8px", background: "#3a1a1a", borderRadius: 4, fontSize: 11, color: "#e74c3c" }}>
+                {er.warnings.map((w, i) => <div key={i} style={{ marginBottom: i < er.warnings.length - 1 ? 4 : 0 }}>{w}</div>)}
               </div>
             )}
 
             {/* Exit summary */}
-            {er && (<>
+            {er && er.feasible && (<>
               <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 10, marginTop: 10 }}>
                 <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 6 }}>Exit Summary</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", fontSize: 12 }}>
@@ -600,15 +735,6 @@ export default function App() {
                 ))}
               </div>
 
-              {ec.funding === "cash" && (() => {
-                const exitSnap = er.snapshotAtYear(ec.exitYear)!;
-                const anyNeg = exitSnap.remainingPersons.some((p) => p.wealth < 0);
-                return anyNeg ? (
-                  <div style={{ marginTop: 8, padding: "6px 8px", background: "#3a1a1a", borderRadius: 4, fontSize: 11, color: "#e74c3c" }}>
-                    Warning: cash buyout exceeds some owners' savings at year {ec.exitYear}
-                  </div>
-                ) : null;
-              })()}
             </>)}
           </div>
 
@@ -618,7 +744,7 @@ export default function App() {
               Exit Timeline: {a.persons[ec.departingPersonIndex]?.name} leaves at Year {ec.exitYear}
             </div>
 
-            {er && (() => {
+            {er && er.feasible && (() => {
               const dIdx = ec.departingPersonIndex;
               // Map remaining person indices back to original person indices
               const remainingOrigIdx: number[] = [];

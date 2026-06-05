@@ -1,10 +1,18 @@
 import type { CalcResult } from "../types";
 import { $ } from "../format";
 
-export function ComparisonCard({ result, isSelected, onClick, onRemove, canRemove }: {
-  result: CalcResult; isSelected: boolean; onClick: () => void; onRemove: () => void; canRemove: boolean;
+export function ComparisonCard({ result, lowResult, highResult, isSelected, onClick, onRemove, canRemove }: {
+  result: CalcResult; lowResult?: CalcResult | null; highResult?: CalcResult | null;
+  isSelected: boolean; onClick: () => void; onRemove: () => void; canRemove: boolean;
 }) {
   const snap10 = result.snapshotAtYear(10);
+  const lo10 = lowResult?.snapshotAtYear(10);
+  const hi10 = highResult?.snapshotAtYear(10);
+  const hasRange = lo10 && hi10;
+  const rangeColor = hasRange
+    ? (lo10.buyAdvantage > 0 && hi10.buyAdvantage > 0 ? "#2ecc71"
+      : lo10.buyAdvantage < 0 && hi10.buyAdvantage < 0 ? "#e74c3c" : "#d4a017")
+    : undefined;
   return (
     <div onClick={onClick} style={{
       background: isSelected ? "#2a2a4a" : "#16162a", borderRadius: 8, padding: "10px 14px",
@@ -26,6 +34,11 @@ export function ComparisonCard({ result, isSelected, onClick, onRemove, canRemov
           <span style={{ color: "#666" }}>10yr </span>
           <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600,
             color: snap10.buyAdvantage > 0 ? "#2ecc71" : "#e74c3c" }}>{$(snap10.buyAdvantage)}</span>
+          {hasRange && (
+            <span style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: rangeColor, marginLeft: 4 }}>
+              ({$(lo10.buyAdvantage)} to {$(hi10.buyAdvantage)})
+            </span>
+          )}
         </span>
       </div>
     </div>

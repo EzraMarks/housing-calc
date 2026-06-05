@@ -1,6 +1,6 @@
 import type { Scenario, Assumptions, ExitConfig, ExitCalcResult, ExitSnapshot, ExitPersonSnapshot, Person } from "../types";
-import { pmtCalc, remainingBalance, fvGrowingAnnuity, interestInYear, pmiDropoffMonth, geometricSum } from "./formulas";
-import { computeSchedules } from "./schedules";
+import { pmtCalc, remainingBalance, fvGrowingAnnuity, interestInYear, pmiDropoffMonth, geometricSum, normalizePersons, saleCapitalGainsTax } from "./formulas";
+import { computeSchedules, scheduleAt } from "./schedules";
 import { calcAll } from "./snapshot";
 
 // ============================================================
@@ -10,24 +10,52 @@ import { calcAll } from "./snapshot";
 export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcResult {
   const base = calcAll(s, a);
   const exitSnap = base.snapshotAtYear(ec.exitYear);
-  const departing = a.persons[ec.departingPersonIndex];
+  const persons = normalizePersons(a.persons);
+  const departing = persons[ec.departingPersonIndex];
   const dShare = departing.ownershipShare;
+  const warnings: string[] = [];
+
+  // A departing owner holding ~100% leaves no remaining stake to rescale onto;
+  // guard the division so shares never blow up to Infinity.
+  const remainingShareTotal = 1 - dShare;
+  const feasible = remainingShareTotal > 1e-9;
+  if (!feasible) warnings.push("Cannot model the exit of an owner holding ~100% of the property.");
+  const rescaleDenom = feasible ? remainingShareTotal : 1;
+
+  // --- Occupancy & depreciation (same property characteristics as the base calc) ---
+  const ownerOccupiedFraction = Math.max(0, Math.min(1, s.ownerOccupiedFraction ?? 1));
+  const rentedFraction = 1 - ownerOccupiedFraction;
+  const landFraction = Math.max(0, Math.min(1, s.landFraction ?? a.landFraction));
+  const depreciableBase = s.homePrice * (1 - landFraction) * rentedFraction;
+  const annualDepreciation = depreciableBase / 27.5;
+  const cumDepAt = (yr: number) => Math.min(depreciableBase, annualDepreciation * yr);
+  // Property tax: per-scenario rate override + owner-occupant residential exemption
+  const propTaxRate = s.propertyTaxRate ?? a.propertyTaxRate;
+  const exemption = ownerOccupiedFraction > 0 ? (s.residentialExemption ?? a.residentialExemption) : 0;
+  const annualPropTax = Math.max(0, s.homePrice - exemption) * propTaxRate;
 
   // --- Buyout ---
   const homeValAtExit = exitSnap.homeVal;
   const remLoanAtExit = exitSnap.remLoan;
   const buyoutPrice = (homeValAtExit - remLoanAtExit) * dShare;
 
-  // Capital gains tax on the departing person's share of appreciation
+  // Capital gains tax on the departing person's share: Section 121 exclusion on their
+  // owner-occupied portion, capital gains on the rented portion, plus depreciation recapture.
   const homeGainAtExit = homeValAtExit - s.homePrice;
-  const dExclusion = departing.filingStatus === "married" ? 500000 : 250000;
-  const capitalGainsTaxOnExit = Math.max(0, homeGainAtExit * dShare - dExclusion) * departing.capitalGainsTaxRate;
+  const capitalGainsTaxOnExit = saleCapitalGainsTax({
+    apprecGain: homeGainAtExit * dShare,
+    accumulatedDepreciation: cumDepAt(ec.exitYear) * dShare,
+    ownerOccupiedFraction,
+    exclusion: departing.filingStatus === "married" ? 500000 : 250000,
+    capitalGainsRate: departing.capitalGainsTaxRate,
+    marginalRate: departing.marginalTaxRate,
+  });
   const netBuyoutCash = buyoutPrice - capitalGainsTaxOnExit;
 
   // --- Remaining owners ---
-  const remainingOwners: Person[] = a.persons
+  const remainingOwners: Person[] = persons
     .filter((_, i) => i !== ec.departingPersonIndex)
-    .map((p) => ({ ...p, ownershipShare: p.ownershipShare / (1 - dShare) }));
+    .map((p) => ({ ...p, ownershipShare: p.ownershipShare / rescaleDenom }));
 
   // --- Post-exit loan ---
   const inv = a.investmentReturn;
@@ -41,7 +69,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     postExitLoan = remLoanAtExit + buyoutPrice;
     postExitRate = ec.refiRate;
     postExitTermYears = ec.refiTermYears;
-    postExitMortgage = postExitLoan > 0 ? pmtCalc(postExitRate, postExitTermYears, postExitLoan) : 0;
+    postExitMortgage = postExitLoan > 0 && postExitTermYears > 0 ? pmtCalc(postExitRate, postExitTermYears, postExitLoan) : 0;
     postExitHasPMI = postExitLoan > 0.8 * homeValAtExit;
   } else {
     postExitLoan = remLoanAtExit;
@@ -60,7 +88,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
   // --- Remaining owners' initial savings (post-buyout) ---
   const remainingSavings: number[] = [];
   let ri = 0;
-  for (let i = 0; i < a.persons.length; i++) {
+  for (let i = 0; i < persons.length; i++) {
     if (i === ec.departingPersonIndex) continue;
     const pSnap = exitSnap.persons[i];
     let savings = pSnap.investedSavingsFV;
@@ -71,8 +99,24 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     ri++;
   }
 
-  // --- Precompute post-exit tax savings ---
-  const maxPostYears = 30 - ec.exitYear + 1;
+  // A cash buyout that exceeds a remaining owner's accumulated savings means they
+  // can't actually fund their share without borrowing — flag it.
+  if (ec.funding === "cash" && remainingSavings.some((v) => v < 0)) {
+    warnings.push("Cash buyout exceeds some remaining owners' savings at exit — they would need to borrow.");
+  }
+
+  // --- Post-exit rental income (the remaining owners collect all of it) ---
+  // Levels are taken at the exit year; the schedule grows them and applies depreciation
+  // (continuing from the exit year) and ordinary income tax, like the base calc.
+  const baseRentalAtExit = s.grossMonthlyRental * a.rentalIncomeFactor * (1 + a.tenantRentGrowth) ** (ec.exitYear - 1);
+  const replacementRentAtExit = ec.mechanism === "replacement-tenant"
+    ? ec.replacementRent * a.rentalIncomeFactor : 0;
+  const totalRentalAtExit = baseRentalAtExit + replacementRentAtExit;
+
+  // --- Precompute post-exit tax savings & after-tax rental income ---
+  // Cover the FULL post-exit term (a refinance can run past year 30), not just the
+  // 30-year display window, so later-year interest deductions aren't silently dropped.
+  const maxPostYears = Math.max(postExitTermYears, a.horizonYears - ec.exitYear + 1);
   const origLoan = s.homePrice - s.downPayment;
 
   const postExitSchedules = computeSchedules({
@@ -80,7 +124,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     mortgage: postExitMortgage,
     interestRate: postExitRate,
     loanTermYears: postExitTermYears,
-    annualPropTaxBase: s.homePrice * a.propertyTaxRate,
+    annualPropTaxBase: annualPropTax,
     costInflation: a.costInflation,
     investmentReturn: inv,
     persons: remainingOwners,
@@ -88,6 +132,12 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     pmiDropMonth: postExitPmiDropMonth,
     maxYears: maxPostYears,
     propTaxYearOffset: ec.exitYear,
+    // Grow from the exit-year level by one year at dy=1 so the schedule is continuous with
+    // the base calc's rental at the handoff (the schedule's exponent is dy-1).
+    rentalAnnualBase: totalRentalAtExit * (1 + a.tenantRentGrowth) * 12,
+    tenantRentGrowth: a.tenantRentGrowth,
+    depreciableBase,
+    depreciationYearOffset: ec.exitYear,
     interestOverride: ec.funding === "cash"
       ? (dy) => {
           const absYr = ec.exitYear + dy;
@@ -97,21 +147,17 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
       : undefined,
   });
   const postExitTax = postExitSchedules.taxSavings;
-
-  // --- Rental income at exit year ---
-  const baseRentalAtExit = s.grossMonthlyRental * a.rentalIncomeFactor * (1 + a.tenantRentGrowth) ** (ec.exitYear - 1);
-  const replacementRentAtExit = ec.mechanism === "replacement-tenant"
-    ? ec.replacementRent * a.rentalIncomeFactor : 0;
+  const postExitRental = postExitSchedules.rentalIncome;
 
   // --- Departing person's rent ---
   const departingRentAtExit = a.currentMonthlyRent * dShare * (1 + a.personalRentGrowth) ** (ec.exitYear - 1);
 
   // --- Snapshot closure ---
   const snapshotAtYear = (yr: number): ExitSnapshot | null => {
-    if (yr < ec.exitYear) return null;
+    if (!feasible || yr < ec.exitYear) return null;
     const dy = yr - ec.exitYear;
 
-    const homeVal = s.homePrice * (1 + a.homeAppreciation) ** yr;
+    const homeVal = Math.max(0, s.homePrice * (1 + a.homeAppreciation) ** yr); // floor like snapshot.ts
     const saleProceeds = homeVal * (1 - a.sellerClosingRate);
 
     let remLoan: number;
@@ -130,36 +176,41 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
 
     // Monthly costs (yr-1 convention for growth)
     const inflationFactor = (1 + a.costInflation) ** (yr - 1);
-    const taxAtYr = (s.homePrice * a.propertyTaxRate / 12) * inflationFactor;
+    const taxAtYr = (annualPropTax / 12) * inflationFactor;
     const insAtYr = (s.homePrice * a.insuranceRate / 12) * inflationFactor;
     const repAtYr = (s.homePrice * a.repairRate / 12) * inflationFactor;
-    const rentalGrowth = (1 + a.tenantRentGrowth) ** (yr - 1);
-    const adjRental = (s.grossMonthlyRental * a.rentalIncomeFactor) * rentalGrowth
-      + replacementRentAtExit * (1 + a.tenantRentGrowth) ** (dy > 0 ? dy - 1 : 0);
-    const remainingMonthly = postExitMortgage + pmiMonthly + taxAtYr + insAtYr + repAtYr - adjRental;
+    // Monthly rental income at this year. Both tenants' rent levels are taken at the exit
+    // year and grown by dy, which keeps the base tenant continuous with the pre-exit calc
+    // and matches the per-person after-tax rental schedule (same exit-level base grown by dy).
+    const adjRental = totalRentalAtExit * (1 + a.tenantRentGrowth) ** dy;
+    // Mortgage payment stops once the post-exit loan is paid off
+    const mortgagePaidOff = ec.funding === "refinance" ? dy >= postExitTermYears : yr >= a.loanTermYears;
+    const postExitMortgageAtYr = mortgagePaidOff ? 0 : postExitMortgage;
+    const remainingMonthly = postExitMortgageAtYr + pmiMonthly + taxAtYr + insAtYr + repAtYr - adjRental;
 
     // Capital gains on sale
     const homeGain = homeVal - s.homePrice;
 
-    // Post-exit rental income invested
-    const totalRentalAtExit = baseRentalAtExit + replacementRentAtExit;
-    const postExitRentalFV = dy > 0 && totalRentalAtExit > 0
-      ? fvGrowingAnnuity(totalRentalAtExit * 12, a.tenantRentGrowth, inv, dy)
-      : 0;
-    const postExitRentalContrib = totalRentalAtExit * 12 * geometricSum(a.tenantRentGrowth, dy);
-
-    // Per remaining owner wealth
+    // Per remaining owner wealth. Post-exit rental income (after tax & depreciation) and
+    // tax savings come from the per-person schedules; the eventual sale applies the
+    // occupancy-split exclusion + depreciation recapture via the shared helper.
     const remainingPersons: ExitPersonSnapshot[] = remainingOwners.map((pr, p) => {
       const share = pr.ownershipShare;
       const savingsGrown = remainingSavings[p] * (1 + inv) ** dy;
-      const taxSavFV = dy > 0 && dy <= maxPostYears ? postExitTax.perPerson[p].fv[dy] : postExitTax.perPerson[p].fv[maxPostYears] || 0;
-      const rentalFV = postExitRentalFV * share;
-      const pGain = homeGain * share;
-      const pExclusion = pr.filingStatus === "married" ? 500000 : 250000;
-      const pHomeCapGainsTax = Math.max(0, pGain - pExclusion) * pr.capitalGainsTaxRate;
-      const pTaxContrib = dy > 0 && dy <= maxPostYears ? postExitTax.perPerson[p]?.contrib[dy] ?? 0 : postExitTax.perPerson[p]?.contrib[maxPostYears] ?? 0;
+      const taxSavFV = scheduleAt(postExitTax.perPerson[p].fv, dy);
+      const rentalFV = scheduleAt(postExitRental.perPerson[p].fv, dy);        // after-tax, share-weighted
+      const pHomeCapGainsTax = saleCapitalGainsTax({
+        apprecGain: homeGain * share,
+        accumulatedDepreciation: cumDepAt(yr) * share,
+        ownerOccupiedFraction,
+        exclusion: pr.filingStatus === "married" ? 500000 : 250000,
+        capitalGainsRate: pr.capitalGainsTaxRate,
+        marginalRate: pr.marginalTaxRate,
+      });
+      const pTaxContrib = scheduleAt(postExitTax.perPerson[p].contrib, dy);
+      const pRentalContrib = scheduleAt(postExitRental.perPerson[p].contrib, dy);
       const pInvFV = savingsGrown + taxSavFV + rentalFV;
-      const pInvCostBasis = remainingSavings[p] + pTaxContrib + postExitRentalContrib * share;
+      const pInvCostBasis = remainingSavings[p] + pTaxContrib + pRentalContrib;
       const pInvGains = Math.max(0, pInvFV - pInvCostBasis);
       const pInvCapGainsTax = pInvGains * pr.capitalGainsTaxRate;
       const wealth = equity * share + pInvFV - pHomeCapGainsTax - pInvCapGainsTax;
@@ -202,6 +253,6 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
   return {
     buyoutPrice, capitalGainsTaxOnExit, netBuyoutCash,
     newLoan: postExitLoan, newMortgage: postExitMortgage,
-    remainingOwners, snapshotAtYear,
+    remainingOwners, feasible, warnings, snapshotAtYear,
   };
 }

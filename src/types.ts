@@ -8,6 +8,9 @@ export interface Person {
   marginalTaxRate: number;
   capitalGainsTaxRate: number;
   ownershipShare: number; // 0–1, all persons must sum to 1
+  /** Monthly take-home (net) pay. Context only — used to express housing cost and the
+   *  buy-vs-rent advantage relative to income; does NOT affect the core calc. */
+  takeHomeMonthly?: number;
 }
 
 export interface Scenario {
@@ -15,6 +18,19 @@ export interface Scenario {
   homePrice: number;
   downPayment: number;
   grossMonthlyRental: number;
+  /** Fraction (0–1) of the property you occupy. Drives the Section 121 sale exclusion
+   *  (applies to your share of the gain) and depreciation (applies to the rented share).
+   *  Defaults to 1.0 (pure primary residence). */
+  ownerOccupiedFraction?: number;
+  /** Fraction (0–1) of the price that is non-depreciable land. Overrides the global
+   *  default in Assumptions. */
+  landFraction?: number;
+  /** Per-scenario property tax rate (overrides the global default) — e.g. different
+   *  cities. */
+  propertyTaxRate?: number;
+  /** Per-scenario owner-occupant assessed-value reduction (MA residential exemption),
+   *  overriding the global default. */
+  residentialExemption?: number;
   url?: string;
   formulas?: Record<string, string>;
 }
@@ -26,6 +42,9 @@ export interface Assumptions {
   costInflation: number;
   homeAppreciation: number;
   loanTermYears: number;
+  /** How many years the analysis runs (default 30). Can extend past the loan term to
+   *  show the post-payoff picture. */
+  horizonYears: number;
   repairRate: number;
   propertyTaxRate: number;
   insuranceRate: number;
@@ -36,8 +55,18 @@ export interface Assumptions {
   investmentReturn: number;
   maxDownPayment: number;
   pmiRate: number;
+  /** Global default fraction (0–1) of a property's price attributable to (non-depreciable)
+   *  land. Used for rental depreciation unless a scenario overrides it. */
+  landFraction: number;
+  /** Global default owner-occupant assessed-value reduction (MA residential exemption).
+   *  Applied only when the owner occupies the property (ownerOccupiedFraction > 0).
+   *  0 = none. e.g. FY2026 Somerville ~$417k, Cambridge ~$510k. */
+  residentialExemption: number;
+  /** Annual growth of take-home income (context-only; default ~inflation). */
+  incomeGrowth: number;
   persons: Person[];
   formulas?: Record<string, string>;
+  ranges?: Partial<Record<string, number>>; // key → ± delta for sensitivity bands
 }
 
 export interface PersonSnapshot {
@@ -156,6 +185,10 @@ export interface ExitCalcResult {
   newLoan: number;
   newMortgage: number;
   remainingOwners: Person[];
+  /** false when the exit is structurally impossible (e.g. the departing owner holds ~100%). */
+  feasible: boolean;
+  /** human-readable warnings (infeasible exit, cash buyout exceeds savings, etc.). */
+  warnings: string[];
   snapshotAtYear: (yr: number) => ExitSnapshot | null;
 }
 
