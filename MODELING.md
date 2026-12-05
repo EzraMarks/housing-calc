@@ -56,25 +56,40 @@ comparison is apples-to-apples (verified by the per-person-sums and renter-simul
 - The **mortgage payment stops at the end of the loan term**; after payoff the owner pays only
   taxes/insurance/repairs, and the renter no longer invests a mortgage-equivalent (the
   accumulated pot just compounds).
+  - **Counterintuitive but correct: the buying advantage usually *erodes* after payoff.** Once
+    the mortgage is gone, so is the leverage that made buying competitive — the owner is now
+    holding a large chunk of net worth in a home appreciating at `homeAppreciation` (~3%) while
+    the renter holds the equivalent wealth in investments earning `investmentReturn` (~7%). That
+    return spread, compounded on millions, pulls the renter back ahead. The reinvested rental
+    income and the renter's ever-rising rent offset most of it, so the decline is gradual. Proof
+    it's the return gap and not a tax/payoff bug: set `homeAppreciation = investmentReturn` and
+    the buying advantage grows monotonically instead. (A secondary, smaller effect: depreciation
+    is exhausted at 27.5 years, so right around payoff the rented share's income loses its
+    shelter and is taxed in full.) The model measures pure net worth assuming you *hold the home
+    forever* — it doesn't credit selling-and-reinvesting, a cash-out refi to re-lever, or the
+    security of living mortgage-free.
 - The analysis runs to a configurable **`horizonYears`** (default 30), which can extend past the
   loan term to show the post-payoff picture.
 - PMI applies when down payment < 20%, dropping off when the balance reaches 80% of the
   original price (by scheduled amortization, ignoring appreciation).
+- **Renovation (fixer-uppers)** is upfront **cash**, not financed into the loan (set `Scenario.
+  renovationCost`). It is added to the **cash needed at closing** (down + closing + renovation)
+  and — symmetrically — to the renter's invested lump, so the comparison stays apples-to-apples.
+  The home appreciates from its **after-renovation value** (`Scenario.valueAfterRenovation`,
+  default `homePrice + renovationCost`: the work adds exactly its cost). The capital-gains **cost
+  basis is `homePrice + renovationCost`** (your actual dollars in), so a `valueAfterRenovation`
+  above that is taxable instant equity at sale, and value below it is a loss of basis. Note that
+  spending cash on renovation at the 1:1 default still tilts *slightly* toward renting on net
+  worth, because that cash now grows at `homeAppreciation` (in the house) instead of
+  `investmentReturn` (in the market) — the same low-return-asset drag as a paid-off home.
+  *Simplifications:* property tax stays based on the purchase price (assessments lag the reno),
+  and the renovation is **not** added to the rental depreciation basis.
 - **Property tax** uses a per-scenario rate override (`Scenario.propertyTaxRate ?? Assumptions.propertyTaxRate`)
   so different cities can be compared. For **owner-occupants** (ownerOccupiedFraction > 0) a
   **residential exemption** (MA-style assessed-value reduction, `Scenario.residentialExemption ??
   Assumptions.residentialExemption`) is subtracted before applying the rate. FY2026 examples:
   Somerville ≈ $417k (rate ≈ 1.10%), Cambridge ≈ $510k (rate ≈ 0.67%). This is another reason
   occupancy helps the owner — it partly offsets the depreciation-favors-renting effect above.
-
-## Income (context only — does not affect the calc)
-
-- Each co-owner can carry a **monthly take-home pay** (`Person.takeHomeMonthly`), grown at
-  `Assumptions.incomeGrowth`. The engine ignores these entirely; they're a presentation overlay.
-- Two lenses: **housing cost as a % of take-home** (buy and rent, vs the ~28–36% comfort band)
-  and the **buying advantage expressed in years of take-home income** — shown per co-owner and
-  for the household, at the viewed year. Affordability uses the *net* monthly outlay (after rent
-  collected) against *job* take-home.
 
 ## Not modeled / known simplifications (MA context)
 

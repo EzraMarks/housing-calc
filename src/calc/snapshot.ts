@@ -10,7 +10,14 @@ import { computeSchedules, scheduleAt } from "./schedules";
 export function calcAll(s: Scenario, a: Assumptions): CalcResult {
   const loan = s.homePrice - s.downPayment;
   const closing = s.homePrice * a.buyerClosingRate;
-  const upfront = s.downPayment + closing;
+  // Renovation (fixer-uppers): upfront cash, NOT financed into the loan. It bumps the home's
+  // value to the after-renovation value (default = price + reno, i.e. the work adds exactly its
+  // cost) and is added to the capital-gains cost basis (price + reno).
+  const reno = Math.max(0, s.renovationCost ?? 0);
+  // No renovation ⇒ no value bump, even if a stale valueAfterRenovation lingers in the data.
+  const arv = reno > 0 ? (s.valueAfterRenovation ?? (s.homePrice + reno)) : s.homePrice;
+  const costBasis = s.homePrice + reno;
+  const upfront = s.downPayment + closing + reno;
   const effectiveMax = Math.max(a.maxDownPayment, s.downPayment);
   const buyerLeftover = effectiveMax - s.downPayment;
   const mortgage = loan > 0 && a.loanTermYears > 0 ? pmtCalc(a.interestRate, a.loanTermYears, loan) : 0;
@@ -43,8 +50,9 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
   const totalCosts = mortgage + varCosts + pmiMonthlyBase;
   const netMonthly = totalCosts - adjRental;
 
-  // Renter invests the max down payment + closing costs (normalized across scenarios)
-  const renterLump = effectiveMax + closing;
+  // Renter invests the max down payment + closing + renovation cash (the buyer spent all of it,
+  // so the renter invests the same lump — keeps the comparison symmetric). Normalized across scenarios.
+  const renterLump = effectiveMax + closing + reno;
 
   // --- Precompute year-by-year tax savings & PMI savings ---
   const maxYears = Math.max(a.loanTermYears, a.horizonYears, 30);
@@ -82,8 +90,9 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
 
     const renterMonthly = a.currentMonthlyRent * (1 + a.personalRentGrowth) ** (yr - 1);
 
-    // Home value and equity (floor at 0 so appreciation <= -100% can't go negative)
-    const homeVal = Math.max(0, s.homePrice * (1 + a.homeAppreciation) ** yr);
+    // Home value and equity (floor at 0 so appreciation <= -100% can't go negative).
+    // Appreciates from the after-renovation value (arv), not the raw purchase price.
+    const homeVal = Math.max(0, arv * (1 + a.homeAppreciation) ** yr);
     const saleProceeds = homeVal * (1 - a.sellerClosingRate);
     const remLoan = yr >= a.loanTermYears ? 0
       : remainingBalance(a.interestRate, mortgage, loan, months);
@@ -103,7 +112,7 @@ export function calcAll(s: Scenario, a: Assumptions): CalcResult {
     // to the owner-occupied share of appreciation; the rented share is taxed at the
     // capital-gains rate; and accumulated depreciation is recaptured (capped at 25%).
     // cumDep is straight-line depreciation taken through this year on the rented building.
-    const homeGain = homeVal - s.homePrice;
+    const homeGain = homeVal - costBasis;
     const cumDep = Math.min(depreciableBase, (depreciableBase / 27.5) * yr);
     let capitalGainsTaxOnSale = 0;
     const ppCapGainsTaxSale: number[] = [];

@@ -28,7 +28,7 @@ const defaultA: Assumptions = {
   buyerClosingRate: 0.03, sellerClosingRate: 0.05, rentalIncomeFactor: 0.80,
   currentMonthlyRent: 4800, investmentReturn: 0.08,
   maxDownPayment: 300000, pmiRate: 0.007, landFraction: 0.5,
-  residentialExemption: 0, incomeGrowth: 0.03,
+  residentialExemption: 0,
   persons: [defaultPerson],
 };
 
@@ -260,9 +260,6 @@ export default function App() {
               tip="Annual return you'd earn investing the down payment and monthly savings elsewhere (stocks, bonds, etc.) instead of buying a house. This is the counterfactual that 'Renter Wealth' is based on."
               formula={aFormulaFor("investmentReturn")} onFormulaChange={setAFormula("investmentReturn")}
               range={rangeFor("investmentReturn")} onRangeChange={setRange("investmentReturn")} />
-            <AssumptionRow label="Income Growth" value={a.incomeGrowth} onChange={upd("incomeGrowth")} format="percent"
-              tip="Annual growth of take-home pay. Used only to put housing cost and the buy-vs-rent advantage in perspective of income — it does not change the core calc. Often ~inflation."
-              formula={aFormulaFor("incomeGrowth")} onFormulaChange={setAFormula("incomeGrowth")} />
           </div>
           <div>
             <div style={{ fontSize: 9, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Other</div>
@@ -328,10 +325,6 @@ export default function App() {
                   <EditableValue value={person.ownershipShare}
                     onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, ownershipShare: v } : pr) }))}
                     format="percent" min={0} max={1} />
-                  <span style={{ color: "#666" }}>Take-Home/mo</span>
-                  <EditableValue value={person.takeHomeMonthly ?? 0}
-                    onChange={(v) => setA((p) => ({ ...p, persons: p.persons.map((pr, i) => i === pi ? { ...pr, takeHomeMonthly: v } : pr) }))}
-                    min={0} />
                 </div>
               </div>
             ))}
@@ -392,10 +385,23 @@ export default function App() {
             <span style={{ textAlign: "right" }}><EditableValue value={s.homePrice} onChange={updS("homePrice")} formula={formulaFor("homePrice")} onFormulaChange={setFormula("homePrice")} min={0} /></span>
             <LabelWithTip label="Down Payment" />
             <span style={{ textAlign: "right" }}><EditableValue value={s.downPayment} onChange={updS("downPayment")} formula={formulaFor("downPayment")} onFormulaChange={setFormula("downPayment")} min={0} /></span>
-            <LabelWithTip label="Closing Costs" tip="Upfront buyer closing costs, calculated from the Closing (Buy) rate in Assumptions." />
+            <LabelWithTip label="Closing Costs" tip="Upfront buyer closing costs, calculated from the Closing (Buy) rate in Assumptions. Paid in cash at closing — not rolled into the mortgage." />
             <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: "#ccc" }}>{$(r.closing)}</span>
+            <LabelWithTip label="Renovation" tip="Upfront cash for fixer-upper work, paid at/around closing (not financed into the loan unless you use a renovation loan). Adds to your cash to close and to your cost basis at sale. Leave 0 for move-in-ready." />
+            <span style={{ textAlign: "right" }}><EditableValue value={s.renovationCost ?? 0} onChange={(v) => setScenarios((prev) => prev.map((p, i) => {
+              if (i !== selected) return p;
+              const next = { ...p, renovationCost: v };
+              if (v <= 0) delete next.valueAfterRenovation; // reset the value bump when there's no renovation
+              return next;
+            }))} formula={formulaFor("renovationCost")} onFormulaChange={setFormula("renovationCost")} min={0} /></span>
+            <LabelWithTip label="Cash to Close" tip="Total cash out of pocket to buy: down payment + closing costs + renovation. Closing and renovation are paid in cash, not financed into the mortgage." />
+            <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: "#fff", fontWeight: 700 }}>{$(r.upfront)}</span>
             <LabelWithTip label="Loan" />
             <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: "#ccc" }}>{$(r.loan)}</span>
+            {(s.renovationCost ?? 0) > 0 && (<>
+              <LabelWithTip label="Value After Reno" tip="The home's market value once the work is done — this is what appreciates. Defaults to price + renovation (the work adds exactly its cost). Set higher if you're buying below market (instant equity at move-in), lower for an over-improvement. Your taxable gain is measured against price + renovation, so value above that is taxed when you sell." />
+              <span style={{ textAlign: "right" }}><EditableValue value={s.valueAfterRenovation ?? (s.homePrice + (s.renovationCost ?? 0))} onChange={updS("valueAfterRenovation")} formula={formulaFor("valueAfterRenovation")} onFormulaChange={setFormula("valueAfterRenovation")} min={0} /></span>
+            </>)}
             <LabelWithTip label="Gross Rental Income" tip="Monthly rent you'd collect from tenants before vacancy and management costs. Adjusted by the Net Rental Factor in Assumptions." />
             <span style={{ textAlign: "right" }}><EditableValue value={s.grossMonthlyRental} onChange={updS("grossMonthlyRental")} formula={formulaFor("grossMonthlyRental")} onFormulaChange={setFormula("grossMonthlyRental")} min={0} /></span>
             <LabelWithTip label="Owner-Occupied" tip="Share of this property you live in. This only changes TAXES — not the rent you collect or the rent you avoid: the capital-gains exclusion applies to your portion of the gain, while the rented portion is taxed but can be depreciated. Because depreciation is so valuable, renting out more (a lower %) often shows a higher buying advantage. 100% = pure primary residence; 0% = pure investment." />
@@ -489,56 +495,6 @@ export default function App() {
                   ))}
                 </div>
               )}
-
-              {(() => {
-                const incomes = a.persons.map((p) => (p.takeHomeMonthly ?? 0) * (1 + a.incomeGrowth) ** (vy - 1));
-                const totalIncome = incomes.reduce((sum, x) => sum + x, 0);
-                if (totalIncome <= 0) return null;
-                const fmtPct = (cost: number) => {
-                  const v = (cost / totalIncome) * 100;
-                  return (v < 0 ? "−" : "") + Math.abs(v).toFixed(0) + "%";
-                };
-                const advYears = snap.buyAdvantage / (totalIncome * 12);
-                const stretchColor = (cost: number) => (cost / totalIncome > 0.36 ? "#e74c3c" : "#ccc");
-                return (
-                  <div style={{ borderTop: "1px solid #2a2a3e", paddingTop: 8, marginTop: 8 }}>
-                    <div style={{ fontSize: 9, fontWeight: 700, color: "#555", textTransform: "uppercase", marginBottom: 6 }}>
-                      vs. Take-Home Income (Year {vy})
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "3px 10px", fontSize: 12 }}>
-                      <span style={{ color: "#888" }}>Buy cost / income</span>
-                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: stretchColor(snap.buyerMonthly) }}>{fmtPct(snap.buyerMonthly)}</span>
-                      <span style={{ color: "#888" }}>Rent cost / income</span>
-                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", color: stretchColor(snap.renterMonthly) }}>{fmtPct(snap.renterMonthly)}</span>
-                      <span style={{ color: "#aaa", fontWeight: 600 }}>Buying advantage</span>
-                      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, color: advYears >= 0 ? "#2ecc71" : "#e74c3c" }}>
-                        {(advYears < 0 ? "−" : "") + Math.abs(advYears).toFixed(1)} yrs of income
-                      </span>
-                    </div>
-                    {a.persons.length > 1 && (
-                      <div style={{ marginTop: 6, fontSize: 10, color: "#777" }}>
-                        {a.persons.map((p, pi) => {
-                          const inc = incomes[pi];
-                          const ps = snap.persons[pi];
-                          return (
-                            <div key={pi} style={{ display: "flex", justifyContent: "space-between", padding: "1px 0" }}>
-                              <span>{p.name}</span>
-                              <span style={{ fontFamily: "'IBM Plex Mono', monospace" }}>
-                                {inc > 0
-                                  ? `housing ${((ps.monthlyContribution / inc) * 100).toFixed(0)}% · adv ${(ps.buyAdvantage / (inc * 12)).toFixed(1)} yrs`
-                                  : "set income"}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div style={{ fontSize: 9, color: "#555", marginTop: 4 }}>
-                      Housing as a share of take-home (~28&ndash;36% is the usual comfort zone). Advantage = net-worth gain &divide; annual take-home.
-                    </div>
-                  </div>
-                );
-              })()}
             </>);
           })()}
         </div>

@@ -35,7 +35,6 @@ export function assumptions(o: Partial<Assumptions> = {}): Assumptions {
     pmiRate: 0.007,
     landFraction: 0.5,
     residentialExemption: 0,
-    incomeGrowth: 0.03,
     persons: [person()],
     ...o,
   };

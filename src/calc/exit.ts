@@ -27,6 +27,12 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
   const rentedFraction = 1 - ownerOccupiedFraction;
   const landFraction = Math.max(0, Math.min(1, s.landFraction ?? a.landFraction));
   const depreciableBase = s.homePrice * (1 - landFraction) * rentedFraction;
+  // Renovation: home appreciates from the after-renovation value; cost basis = price + reno
+  // (mirrors snapshot.ts). The loan is unchanged — renovation is paid in cash, not financed.
+  const reno = Math.max(0, s.renovationCost ?? 0);
+  // No renovation ⇒ no value bump, even if a stale valueAfterRenovation lingers in the data.
+  const arv = reno > 0 ? (s.valueAfterRenovation ?? (s.homePrice + reno)) : s.homePrice;
+  const costBasis = s.homePrice + reno;
   const annualDepreciation = depreciableBase / 27.5;
   const cumDepAt = (yr: number) => Math.min(depreciableBase, annualDepreciation * yr);
   // Property tax: per-scenario rate override + owner-occupant residential exemption
@@ -41,7 +47,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
 
   // Capital gains tax on the departing person's share: Section 121 exclusion on their
   // owner-occupied portion, capital gains on the rented portion, plus depreciation recapture.
-  const homeGainAtExit = homeValAtExit - s.homePrice;
+  const homeGainAtExit = homeValAtExit - costBasis;
   const capitalGainsTaxOnExit = saleCapitalGainsTax({
     apprecGain: homeGainAtExit * dShare,
     accumulatedDepreciation: cumDepAt(ec.exitYear) * dShare,
@@ -157,7 +163,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     if (!feasible || yr < ec.exitYear) return null;
     const dy = yr - ec.exitYear;
 
-    const homeVal = Math.max(0, s.homePrice * (1 + a.homeAppreciation) ** yr); // floor like snapshot.ts
+    const homeVal = Math.max(0, arv * (1 + a.homeAppreciation) ** yr); // appreciates from after-reno value; floor like snapshot.ts
     const saleProceeds = homeVal * (1 - a.sellerClosingRate);
 
     let remLoan: number;
@@ -189,7 +195,7 @@ export function calcExit(s: Scenario, a: Assumptions, ec: ExitConfig): ExitCalcR
     const remainingMonthly = postExitMortgageAtYr + pmiMonthly + taxAtYr + insAtYr + repAtYr - adjRental;
 
     // Capital gains on sale
-    const homeGain = homeVal - s.homePrice;
+    const homeGain = homeVal - costBasis;
 
     // Per remaining owner wealth. Post-exit rental income (after tax & depreciation) and
     // tax savings come from the per-person schedules; the eventual sale applies the

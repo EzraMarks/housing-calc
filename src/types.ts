@@ -8,9 +8,6 @@ export interface Person {
   marginalTaxRate: number;
   capitalGainsTaxRate: number;
   ownershipShare: number; // 0–1, all persons must sum to 1
-  /** Monthly take-home (net) pay. Context only — used to express housing cost and the
-   *  buy-vs-rent advantage relative to income; does NOT affect the core calc. */
-  takeHomeMonthly?: number;
 }
 
 export interface Scenario {
@@ -31,6 +28,13 @@ export interface Scenario {
   /** Per-scenario owner-occupant assessed-value reduction (MA residential exemption),
    *  overriding the global default. */
   residentialExemption?: number;
+  /** Upfront cash spent renovating (fixer-uppers). Paid in cash, NOT financed into the loan;
+   *  added to the cash needed at closing and to the capital-gains cost basis. Default 0. */
+  renovationCost?: number;
+  /** The home's market value once the renovation is done — this is what then appreciates.
+   *  Defaults to homePrice + renovationCost (the work adds exactly its cost, value-neutral).
+   *  Set higher to model buying below market (instant equity), lower for an over-improvement. */
+  valueAfterRenovation?: number;
   url?: string;
   formulas?: Record<string, string>;
 }
@@ -62,8 +66,6 @@ export interface Assumptions {
    *  Applied only when the owner occupies the property (ownerOccupiedFraction > 0).
    *  0 = none. e.g. FY2026 Somerville ~$417k, Cambridge ~$510k. */
   residentialExemption: number;
-  /** Annual growth of take-home income (context-only; default ~inflation). */
-  incomeGrowth: number;
   persons: Person[];
   formulas?: Record<string, string>;
   ranges?: Partial<Record<string, number>>; // key → ± delta for sensitivity bands
